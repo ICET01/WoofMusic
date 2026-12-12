@@ -134,7 +134,7 @@ actor LyricsService {
             return
         }
         let artist = song.artists.map(\.name).joined(separator: ", ")
-        let query = LyricsQuery(title: song.title, artist: artist, album: song.album?.name, duration: song.duration)
+        let query = LyricsQuery(title: song.title, artist: artist, album: song.album, duration: TimeInterval(song.duration))
 
         if let (lines, provider) = try? await LyricsManager.shared.fetchLyricsReturningProvider(query: query), !lines.isEmpty {
             if lines.contains(where: { $0.words != nil }) {
