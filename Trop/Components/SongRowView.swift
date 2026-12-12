@@ -145,31 +145,41 @@ extension View {
     }
 }
 
-/// The sticker that marks a song, playlist or album saved on this iPhone.
+/// Simple Apple Music-style mark for a song, playlist or album saved on this iPhone.
 struct DownloadedGlyph: View {
-    /// Bigger than in a row. It goes in `coverMark`.
+    /// Compact glass circle on cover corners (`coverMark`); plain symbol in rows.
     var isOnCover = false
+    var tint = AnyShapeStyle(.secondary)
+    var rowIconSize: CGFloat = 15
 
     static let coverSize: CGFloat = 36
-    private static let rowSize: CGFloat = 28
+    private static let coverBadgeSize: CGFloat = 17
 
     var body: some View {
-        let size = isOnCover ? Self.coverSize : Self.rowSize
-        Sticker(art: .download)
-            .frame(width: size, height: size)
-            .rotationEffect(.degrees(8))
-            .accessibilityElement()
-            .accessibilityLabel("Downloaded")
+        Group {
+            if isOnCover {
+                Image(systemName: "arrow.down")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .frame(width: Self.coverBadgeSize, height: Self.coverBadgeSize)
+                    .glassEffect(.regular, in: Circle())
+            } else {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: rowIconSize, weight: .regular))
+                    .foregroundStyle(tint)
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Downloaded")
     }
 }
 
 extension View {
-    /// Sticks a mark over the cover's top right corner. It goes after the cover's corners are cut,
-    /// or they'd cut the mark too. A sideways row also needs `DesignTokens.markRoom`.
+    /// Places a downloaded mark cleanly inside the cover's top-right corner.
     func coverMark<Mark: View>(@ViewBuilder _ mark: () -> Mark) -> some View {
         overlay(alignment: .topTrailing) {
             mark()
-                .offset(x: DesignTokens.markOverhang, y: -DesignTokens.markOverhang)
+                .padding(5)
                 .allowsHitTesting(false)
         }
     }
@@ -179,15 +189,24 @@ extension View {
 struct DownloadedBadge: View {
     let videoId: String
     let isOnCover: Bool
+    var tint: AnyShapeStyle
+    var rowIconSize: CGFloat
     /// Only this song's answer, like `DownloadCellProgressView`.
     @State private var isDownloaded: Bool
     /// The song `isDownloaded` belongs to: a list can reuse this view for another song.
     @State private var shownVideoId: String
     @State private var finishedDownloads = 0
 
-    init(videoId: String, isOnCover: Bool = false) {
+    init(
+        videoId: String,
+        isOnCover: Bool = false,
+        tint: AnyShapeStyle = AnyShapeStyle(.secondary),
+        rowIconSize: CGFloat = 15
+    ) {
         self.videoId = videoId
         self.isOnCover = isOnCover
+        self.tint = tint
+        self.rowIconSize = rowIconSize
         _shownVideoId = State(initialValue: videoId)
         _isDownloaded = State(initialValue: DownloadManager.shared.downloadedIds.contains(videoId))
     }
@@ -195,7 +214,9 @@ struct DownloadedBadge: View {
     var body: some View {
         // The ZStack stays when empty: it keeps the subscription, at no width.
         ZStack {
-            if isDownloaded { DownloadedGlyph(isOnCover: isOnCover) }
+            if isDownloaded {
+                DownloadedGlyph(isOnCover: isOnCover, tint: tint, rowIconSize: rowIconSize)
+            }
         }
         .glyphMotion(.arrowDrop, trigger: finishedDownloads)
         .onReceive(DownloadManager.shared.$downloadedIds.map { [videoId] in $0.contains(videoId) }.removeDuplicates()) { downloaded in

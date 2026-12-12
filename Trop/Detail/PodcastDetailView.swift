@@ -364,7 +364,7 @@ private struct CurrentEpisodeCard: View {
                     HStack(spacing: 4) {
                         EpisodeStatusTag(isCurrent: isCurrent, saved: saved)
                         Spacer(minLength: 0)
-                        DownloadedBadge(videoId: episode.videoId)
+                        DownloadedBadge(videoId: episode.videoId, tint: AnyShapeStyle(.white.opacity(0.75)))
                             .id(episode.videoId)
                     }
                     Text(episode.title)
@@ -465,7 +465,7 @@ private struct EpisodeDialTile: View {
             EpisodeStatusTag(isCurrent: isCurrent, saved: saved)
             Spacer(minLength: 0)
             // The sticker is taller than this row, and the card's height is fixed.
-            DownloadedBadge(videoId: episode.videoId)
+            DownloadedBadge(videoId: episode.videoId, tint: AnyShapeStyle(.white.opacity(0.75)))
                 .frame(height: Self.statusHeight)
             if episode.duration > 0 {
                 Text(episode.duration.formattedDuration)

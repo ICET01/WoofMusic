@@ -571,8 +571,12 @@ struct FullPlayerView: View {
 
             HStack(spacing: 12) {
                 if let videoId = np.videoId {
-                    DownloadedBadge(videoId: videoId)
-                        .id(videoId)
+                    DownloadedBadge(
+                        videoId: videoId,
+                        tint: AnyShapeStyle(.white.opacity(0.75)),
+                        rowIconSize: 20
+                    )
+                    .id(videoId)
                 }
                 PlayerLikeButton(isLiked: isLiked, flavor: currentLikeFlavor) {
                     guard let song = np.queueSongs.indices.contains(np.queueIndex) ? np.queueSongs[np.queueIndex] : nil else { return }

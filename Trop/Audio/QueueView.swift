@@ -249,7 +249,7 @@ struct QueueSongRow: View {
 
             Spacer()
 
-            DownloadedBadge(videoId: song.videoId)
+            DownloadedBadge(videoId: song.videoId, tint: AnyShapeStyle(.white.opacity(0.65)))
 
             Image(systemName: "line.3.horizontal")
                 .font(.system(size: 15, weight: .semibold))
