@@ -84,10 +84,10 @@ jobs:
           BUILD_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
-          python3 -m pip install --quiet cryptography
+          python3 -m venv "$RUNNER_TEMP/otavenv" && "$RUNNER_TEMP/otavenv/bin/pip" install --quiet cryptography
           IPA_PATH="$(ls build/WoofMusic-*.ipa | head -n 1)"
           COMMIT_MSG="$(git log -1 --pretty=%s)"
-          IPA_PATH="$IPA_PATH" COMMIT_MSG="$COMMIT_MSG" python3 - <<'PY'
+          IPA_PATH="$IPA_PATH" COMMIT_MSG="$COMMIT_MSG" "$RUNNER_TEMP/otavenv/bin/python" - <<'PY'
           import hashlib, json, os, re
           from pathlib import Path
           from cryptography.hazmat.primitives.ciphers.aead import AESGCM
