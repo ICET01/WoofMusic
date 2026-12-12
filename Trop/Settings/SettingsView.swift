@@ -19,6 +19,27 @@ struct SettingsView: View {
             }
 
             Section {
+                NavigationLink {
+                    UpdateSettingsView()
+                } label: {
+                    HStack {
+                        Label("Mise à jour", systemImage: "arrow.triangle.2.circlepath")
+                        Spacer(minLength: 8)
+                        if let release = AppUpdater.shared.availableRelease {
+                            Text("Build #\(release.build)")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(settings.accentColor.opacity(0.16)))
+                                .foregroundStyle(settings.accentColor)
+                        }
+                    }
+                }
+            } header: {
+                Text("Mise à jour")
+            }
+
+            Section {
                 SettingsNavigationRow("Appearance", icon: "paintpalette") {
                     AppearanceSettingsView()
                 }

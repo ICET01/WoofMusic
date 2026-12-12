@@ -18,19 +18,29 @@ struct AppearanceSettingsView: View {
         List {
             Section {
                 SettingsPickerRow("Theme Mode", icon: "sun.max", selection: $settings.themeMode)
+                SettingsPickerRow("Color Ambiance", icon: "sparkles.rectangle.stack", selection: $settings.surfaceAmbiance)
             } header: {
                 Text("Theme")
             } footer: {
-                Text("Choose how the app follows your device appearance.")
+                Text("Color Ambiance tints the interface background with your selected theme colour.")
             }
 
             Section {
-                accentGrid
-                .padding(.vertical, 4)
+                classicAccentGrid
+                    .padding(.vertical, 4)
             } header: {
-                Text("Accent Color")
+                Text("Classic Accent & Icon (24)")
             } footer: {
-                Text("Applies to buttons, highlights, and selected items.")
+                Text("Changes buttons, highlights, tinted surfaces and the home-screen music note.")
+            }
+
+            Section {
+                signatureIconGrid
+                    .padding(.vertical, 4)
+            } header: {
+                Text("Signature Full-Color Icons (12)")
+            } footer: {
+                Text("Full-bleed coloured app icon with a white Liquid Glass note, plus matching interface theme.")
             }
 
             Section {
@@ -77,9 +87,9 @@ struct AppearanceSettingsView: View {
         .miniPlayerTracksScroll()
     }
 
-    private var accentGrid: some View {
+    private var classicAccentGrid: some View {
         LazyVGrid(columns: columns, spacing: 14) {
-            ForEach(AccentPreset.all) { preset in
+            ForEach(AccentPreset.classic) { preset in
                 Button {
                     applyAppIcon(for: preset)
                 } label: {
@@ -95,7 +105,30 @@ struct AppearanceSettingsView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(preset.name)
+                .accessibilityLabel(preset.label)
+            }
+        }
+    }
+
+    private var signatureIconGrid: some View {
+        LazyVGrid(columns: columns, spacing: 14) {
+            ForEach(AccentPreset.signature) { preset in
+                Button {
+                    applyAppIcon(for: preset)
+                } label: {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(preset.name == "FullNoir" ? Color(white: 0.08) : preset.color)
+                            .frame(width: 40, height: 40)
+                            .shadow(color: preset.color.opacity(0.28), radius: 3, y: 2)
+
+                        Image(systemName: settings.accentName == preset.name ? "checkmark" : "music.note")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(preset.label)
             }
         }
     }

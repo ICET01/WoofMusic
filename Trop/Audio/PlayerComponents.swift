@@ -259,7 +259,9 @@ struct SecondaryActionsRow: View {
         HStack(spacing: 0) {
             if let showLyrics {
                 PanelToggle(
-                    isOn: showLyrics, symbol: "quote.bubble", glyph: .bubblePop,
+                    isOn: showLyrics,
+                    symbol: showLyrics.wrappedValue ? "quote.bubble.fill" : "quote.bubble",
+                    glyph: .bubblePop,
                     label: showLyrics.wrappedValue ? "Close lyrics" : "Open lyrics"
                 )
                 .frame(maxWidth: .infinity)
@@ -307,7 +309,7 @@ struct SecondaryActionsRow: View {
     }
 }
 
-/// A player panel button: white and on a disc while its panel is open.
+/// A player panel button: Apple Music inverted white pill while its panel is open.
 private struct PanelToggle: View {
     @Binding var isOn: Bool
     let symbol: String
@@ -320,10 +322,10 @@ private struct PanelToggle: View {
         } label: {
             Image(systemName: symbol)
                 .font(.title3)
-                .foregroundStyle(isOn ? .white : .white.opacity(0.7))
+                .foregroundStyle(isOn ? .black.opacity(0.88) : .white.opacity(0.7))
                 .glyphMotion(isOn ? glyph : nil, trigger: isOn)
-                .frame(width: 44, height: 44)
-                .background(isOn ? Circle().fill(.white.opacity(0.15)) : Circle().fill(.clear))
+                .frame(width: 42, height: 42)
+                .background(isOn ? Circle().fill(.white.opacity(0.86)) : Circle().fill(.clear))
         }
         .buttonStyle(IconPressStyle(disc: .white))
         .accessibilityLabel(label)

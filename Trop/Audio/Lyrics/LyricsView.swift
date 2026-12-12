@@ -10,14 +10,17 @@ import SwiftUI
 import Translation
 
 struct LyricsView: View {
-    /// Point size of a lyric line.
-    static let lineFontSize: Double = 18
+    /// Point size of a lyric line in full-screen Apple Music mode vs landscape panel.
+    static let lineFontSize: Double = 30
+    static let compactLineFontSize: Double = 22
+    private static let activeScrollAnchor = UnitPoint(x: 0.5, y: 0.3)
     private let np = NowPlaying.shared
     private let player = PlayerController.shared
     @Environment(SettingsStore.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @Binding var showLyrics: Bool
+    var isFullScreen = false
     @AppStorage(LyricsState.karaokeEnabledKey) private var karaokeEnabled = false
 
     @State private var lines: [LyricLine] = []
@@ -56,7 +59,9 @@ struct LyricsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            headerBar
+            if !isFullScreen {
+                headerBar
+            }
 
             lyricsBody
                 .layoutPriority(1)
@@ -159,9 +164,21 @@ struct LyricsView: View {
             GeometryReader { geo in
                 ScrollViewReader { proxy in
                     ScrollView {
-                        lyricsLines(bottomSpace: geo.size.height * 0.38)
+                        lyricsLines(bottomSpace: geo.size.height * 0.52)
                     }
                     .scrollIndicators(.hidden)
+                    .mask {
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: .black, location: 0.08),
+                                .init(color: .black, location: 0.86),
+                                .init(color: .clear, location: 1)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
                     .onScrollPhaseChange { _, newPhase in
                         if newPhase == .tracking || newPhase == .interacting {
                             pauseAutoScroll()
@@ -181,22 +198,24 @@ struct LyricsView: View {
         }
     }
 
-    /// The provider credit, then every line, with room below so the last line can reach the middle.
+    /// The provider credit, then every line, with room below so the last line can reach the upper third.
     private func lyricsLines(bottomSpace: CGFloat) -> some View {
-        VStack(alignment: settings.lyricsAlignment.textAlignment.horizontal, spacing: 18) {
-            Spacer().frame(height: 20)
+        let size = isFullScreen ? Self.lineFontSize : Self.compactLineFontSize
+        return VStack(alignment: settings.lyricsAlignment.textAlignment.horizontal, spacing: 22) {
+            Spacer().frame(height: 28)
+
+            ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
+                lyricsLineRow(index: index, line: line, fontSize: size)
+                    .id(line.id)
+            }
 
             if !isKaraoke, let provider = LyricsState.shared.providerName {
                 Text("Lyrics from \(provider)")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(.white.opacity(0.38))
                     .frame(maxWidth: .infinity, alignment: settings.lyricsAlignment.textAlignment)
-                    .padding(.horizontal, 24)
-            }
-
-            ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
-                lyricsLineRow(index: index, line: line, fontSize: Self.lineFontSize)
-                    .id(line.id)
+                    .padding(.horizontal, 28)
+                    .padding(.top, 12)
             }
 
             Spacer().frame(height: bottomSpace)
@@ -260,26 +279,37 @@ struct LyricsView: View {
     /// Jumps without animation to the current line the first time lyrics show.
     private func positionInitialLyrics() {
         guard lines.indices.contains(activeIndex) else { return }
-        scrollProxy?.scrollTo(lines[activeIndex].id, anchor: .center)
+        scrollProxy?.scrollTo(lines[activeIndex].id, anchor: Self.activeScrollAnchor)
         hasPositionedInitialLyrics = true
     }
 
     private func scrollToActive() {
         guard lines.indices.contains(activeIndex) else { return }
         let targetID = lines[activeIndex].id
-        withAnimation(.easeInOut(duration: 0.4)) {
-            scrollProxy?.scrollTo(targetID, anchor: .center)
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) {
+            scrollProxy?.scrollTo(targetID, anchor: Self.activeScrollAnchor)
         }
     }
 
-    // MARK: - Distance-based Opacity & Scale (Metrolist-style)
+    // MARK: - Distance-based Opacity, Blur & Scale (Apple Music style)
 
     private func opacityForDistance(_ distance: Int) -> Double {
+        if userHasScrolled, distance > 0 { return 0.72 }
         switch distance {
         case 0: return 1
-        case 1: return 0.7
-        case 2: return 0.55
-        default: return 0.4
+        case 1: return 0.44
+        case 2: return 0.28
+        default: return 0.18
+        }
+    }
+
+    private func blurForDistance(_ distance: Int) -> CGFloat {
+        if userHasScrolled || reduceMotion { return 0 }
+        switch distance {
+        case 0: return 0
+        case 1: return 1.6
+        case 2: return 3.2
+        default: return 4.8
         }
     }
 
@@ -287,7 +317,7 @@ struct LyricsView: View {
         switch distance {
         case 0: return 1
         case 1: return 0.97
-        default: return 0.94
+        default: return 0.95
         }
     }
 
@@ -321,8 +351,9 @@ struct LyricsView: View {
             isActive: distance == 0,
             alignment: settings.lyricsAlignment,
             fontSize: fontSize,
-            lineOpacity: distance == 0 ? 1 : opacityForDistance(distance),
-            lineScale: distance == 0 ? 1 : scaleForDistance(distance),
+            lineOpacity: opacityForDistance(distance),
+            lineBlur: blurForDistance(distance),
+            lineScale: scaleForDistance(distance),
             romanizedText: secondaryText(for: index),
             karaokeWords: isKaraoke && distance == 0 ? line.words : nil,
             lyricsOffset: settings.lyricsOffsetSeconds,
@@ -714,6 +745,7 @@ private struct LyricsLineView: View {
     let alignment: LyricsAlignment
     let fontSize: Double
     var lineOpacity: Double = 1
+    var lineBlur: CGFloat = 0
     var lineScale: CGFloat = 1
     /// Romanized variant rendered under the main line, Metrolist-style.
     var romanizedText: String?
@@ -726,7 +758,7 @@ private struct LyricsLineView: View {
         let textToDisplay = text.isEmpty ? "\u{266A}" : text
 
         Button(action: onTap) {
-            VStack(alignment: alignment.textAlignment.horizontal, spacing: 4) {
+            VStack(alignment: alignment.textAlignment.horizontal, spacing: 5) {
                 Group {
                     if let karaokeWords {
                         KaraokeLineText(words: karaokeWords, offset: lyricsOffset)
@@ -734,25 +766,27 @@ private struct LyricsLineView: View {
                         Text(textToDisplay)
                     }
                 }
-                .font(.system(size: fontSize, weight: isActive ? .bold : .semibold))
+                .font(.system(size: fontSize, weight: .bold))
                 .foregroundStyle(.white)
                 .multilineTextAlignment(alignment.multilineTextAlignment)
 
                 if let romanizedText, !romanizedText.isEmpty {
                     Text(romanizedText)
-                        .font(.system(size: max(12, fontSize * 0.55), weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.65))
+                        .font(.system(size: max(13, fontSize * 0.54), weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.68))
                         .multilineTextAlignment(alignment.multilineTextAlignment)
                 }
             }
             .frame(maxWidth: .infinity, alignment: alignment.textAlignment)
-            .padding(.horizontal, 24)
+            .padding(.horizontal, 28)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .opacity(lineOpacity)
+        .blur(radius: lineBlur)
         .scaleEffect(lineScale, anchor: alignment.textAlignment == .leading ? .leading : alignment.textAlignment == .trailing ? .trailing : .center)
-        .animation(.easeInOut(duration: 0.3), value: isActive)
+        .animation(.spring(response: 0.42, dampingFraction: 0.85), value: isActive)
+        .animation(.easeInOut(duration: 0.25), value: lineBlur)
     }
 }
 

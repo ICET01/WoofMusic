@@ -119,6 +119,12 @@
 			<string>Woof</string>
 		</dict>
 	</array>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>sidestore</string>
+		<string>feather</string>
+		<string>altstore</string>
+	</array>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save lyric share cards to your photos.</string>
 	<key>NSCameraUsageDescription</key>

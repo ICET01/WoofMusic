@@ -72,13 +72,28 @@ struct TropApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ProfileRoot()
-                .preferredColorScheme(settings.preferredColorScheme)
-                .tint(settings.accentColor)
-                .environment(settings)
-                .environment(\.downloadManager, DownloadManager.shared)
-                .recapStory(isPresented: $showsRecap, interval: RecapService.monthToDate())
-                .onOpenURL(perform: openWidgetLink)
+            ZStack {
+                ProfileRoot()
+                if settings.surfaceAmbiance.washOpacity > 0 {
+                    LinearGradient(
+                        colors: [
+                            settings.accentColor.opacity(settings.surfaceAmbiance.washOpacity),
+                            settings.accentColor.opacity(settings.surfaceAmbiance.washOpacity * 0.35),
+                            .clear
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                }
+            }
+            .preferredColorScheme(settings.preferredColorScheme)
+            .tint(settings.accentColor)
+            .environment(settings)
+            .environment(\.downloadManager, DownloadManager.shared)
+            .recapStory(isPresented: $showsRecap, interval: RecapService.monthToDate())
+            .onOpenURL(perform: openWidgetLink)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {

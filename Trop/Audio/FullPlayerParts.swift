@@ -175,3 +175,79 @@ struct PlayerSongMenu: View, Equatable {
         }
     }
 }
+
+/// Compact Apple Music header shown above full-screen lyrics: mini cover, title/artist, like and options.
+struct PlayerLyricsHeader: View {
+    let isLiked: Bool
+    let likeFlavor: LikeFlavor
+    let onCloseLyrics: () -> Void
+    let onArtistTap: () -> Void
+    let onToggleLike: () -> Void
+
+    private let np = NowPlaying.shared
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(action: onCloseLyrics) {
+                Group {
+                    if let image = np.thumbnailImage {
+                        image
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        AsyncImageView(
+                            url: np.currentSong?.thumbnailUrl ?? np.videoId.map(NowPlaying.artworkURL(for:)),
+                            videoId: np.videoId
+                        )
+                    }
+                }
+                .frame(width: 52, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .shadow(color: .black.opacity(0.32), radius: 8, y: 4)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Return to album cover")
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(np.title)
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+
+                Button(action: onArtistTap) {
+                    Text(np.displayArtist)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.62))
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 4) {
+                if let videoId = np.videoId {
+                    DownloadedBadge(
+                        videoId: videoId,
+                        tint: AnyShapeStyle(.white.opacity(0.72)),
+                        rowIconSize: 18
+                    )
+                    .id(videoId)
+                    .padding(.trailing, 4)
+                }
+
+                PlayerLikeButton(isLiked: isLiked, flavor: likeFlavor, onToggle: onToggleLike)
+
+                LyricsOptionsMenu {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(.white.opacity(0.14)))
+                        .frame(width: 42, height: 42)
+                        .contentShape(Rectangle())
+                        .accessibilityLabel("Lyrics options")
+                }
+            }
+        }
+    }
+}

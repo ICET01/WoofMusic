@@ -8,7 +8,7 @@ on:
         default: macos-latest
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: iphone-build
@@ -16,6 +16,7 @@ concurrency:
 
 env:
   FFMPEG_KIT_TAG: v9.0.0
+  UPDATE_SECRET_KEY: ${{ secrets.UPDATE_SECRET_KEY }}
 
 jobs:
   build-ios:
@@ -74,3 +75,56 @@ jobs:
           path: build/WoofMusic-*.ipa
           if-no-files-found: error
           retention-days: 7
+
+      - name: Publish encrypted OTA release
+        if: env.UPDATE_SECRET_KEY != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE_SECRET_KEY: ${{ secrets.UPDATE_SECRET_KEY }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet cryptography
+          IPA_PATH="$(ls build/WoofMusic-*.ipa | head -n 1)"
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          IPA_PATH="$IPA_PATH" COMMIT_MSG="$COMMIT_MSG" python3 - <<'PY'
+          import hashlib, json, os, re
+          from pathlib import Path
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+          ipa_path = Path(os.environ["IPA_PATH"])
+          plain = ipa_path.read_bytes()
+          sha256_hex = hashlib.sha256(plain).hexdigest()
+
+          secret = os.environ["UPDATE_SECRET_KEY"].strip().encode("utf-8")
+          key = hashlib.sha256(secret).digest()
+          nonce = os.urandom(12)
+          sealed = nonce + AESGCM(key).encrypt(nonce, plain, None)
+
+          out_dir = Path("build/ota")
+          out_dir.mkdir(parents=True, exist_ok=True)
+          (out_dir / "WoofMusic.ipa.enc").write_bytes(sealed)
+
+          m = re.search(r"WoofMusic-([0-9.]+)\.ipa$", ipa_path.name)
+          version = m.group(1) if m else "2.0"
+          manifest = {
+              "version": version,
+              "build": int(os.environ["BUILD_NUMBER"]),
+              "sha256": sha256_hex,
+              "notes": os.environ.get("COMMIT_MSG", ""),
+          }
+          (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
+          PY
+
+          TAG="ota-build-${BUILD_NUMBER}"
+          gh release create "$TAG" \
+            build/ota/manifest.json \
+            build/ota/WoofMusic.ipa.enc \
+            --title "OTA Build #${BUILD_NUMBER}" \
+            --notes "Encrypted OTA build #${BUILD_NUMBER}" \
+            --latest
+
+          OLD_TAGS=$(gh release list --limit 20 --json tagName -q '.[].tagName' | grep '^ota-build-' | tail -n +4 || true)
+          for old in $OLD_TAGS; do
+            gh release delete "$old" --yes --cleanup-tag || true
+          done

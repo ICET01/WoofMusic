@@ -211,7 +211,7 @@ struct FullPlayerView: View {
                 }
                 .offset(x: -insets.leading, y: -artworkTopInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .opacity(showsKaraoke ? 0 : 1)
+                .opacity(showsKaraoke || showLyrics ? 0 : 1)
         } else if !showsCardCover {
             // Shorter while the speed dial is open, so the title stays on the faded part.
             let artworkHeight = (geometry.size.height + artworkTopInset) * (showsSpeedDial ? 0.48 : 0.58)
@@ -235,7 +235,7 @@ struct FullPlayerView: View {
                 }
                 .offset(y: -artworkTopInset)
                 .frame(maxHeight: .infinity, alignment: .top)
-                .opacity(showsKaraoke ? 0 : 1)
+                .opacity(showsKaraoke || showLyrics ? 0 : 1)
         }
     }
 
@@ -268,25 +268,44 @@ struct FullPlayerView: View {
             VStack(spacing: 0) {
                 playerHandle
 
-                VStack(spacing: 0) {
-                    artworkArea(pageWidth: geometry.size.width)
+                if showLyrics {
+                    PlayerLyricsHeader(
+                        isLiked: isLiked,
+                        likeFlavor: currentLikeFlavor,
+                        onCloseLyrics: { withAnimation(panelAnimation) { showLyrics = false } },
+                        onArtistTap: { openCurrentArtist() },
+                        onToggleLike: {
+                            guard let song = np.queueSongs.indices.contains(np.queueIndex) ? np.queueSongs[np.queueIndex] : nil else { return }
+                            Task { await likeStore.toggle(song: song) }
+                        }
+                    )
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 8)
+                    .transition(.opacity)
 
-                    titleAndActionsRow
-                        .padding(.horizontal, 32)
-                        .padding(.top, 20)
-                        .padding(.bottom, 16)
-                        .opacity(showsKaraoke ? 0 : 1)
+                    LyricsView(showLyrics: $showLyrics, isFullScreen: true)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .environment(\.colorScheme, .dark)
+                        .transition(.opacity)
+                } else {
+                    VStack(spacing: 0) {
+                        artworkArea(pageWidth: geometry.size.width)
 
-                    // Hidden under an open panel: the glass is see-through.
-                    PlayerLyricPreview(lines: syncedLyrics)
-                        .opacity(showsPanel ? 0 : 1)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                // No bottom padding: the panel covers the lyric line and the
-                // progress bar's touch area leaves the gap above its track.
-                .overlay {
-                    playerPanel
-                        .padding(.horizontal, 20)
+                        titleAndActionsRow
+                            .padding(.horizontal, 32)
+                            .padding(.top, 20)
+                            .padding(.bottom, 16)
+                            .opacity(showsKaraoke ? 0 : 1)
+
+                        // Hidden under an open panel: the glass is see-through.
+                        PlayerLyricPreview(lines: syncedLyrics)
+                            .opacity(showsPanel ? 0 : 1)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay {
+                        playerPanel
+                            .padding(.horizontal, 20)
+                    }
                 }
 
                 controlsSection
@@ -341,7 +360,6 @@ struct FullPlayerView: View {
             titleChangeTrigger &+= 1
         }
         lastTitleQueueIndex = np.queueIndex
-        showLyrics = false
         showComments = false
         preloadLyrics()
     }
