@@ -266,21 +266,25 @@ struct FullPlayerView: View {
             .padding(.horizontal, 16)
         } else {
             VStack(spacing: 0) {
-                playerHandle
-
                 if showLyrics {
-                    PlayerLyricsHeader(
-                        isLiked: isLiked,
-                        likeFlavor: currentLikeFlavor,
-                        onCloseLyrics: { withAnimation(panelAnimation) { showLyrics = false } },
-                        onArtistTap: { openCurrentArtist() },
-                        onToggleLike: {
-                            guard let song = np.queueSongs.indices.contains(np.queueIndex) ? np.queueSongs[np.queueIndex] : nil else { return }
-                            Task { await likeStore.toggle(song: song) }
-                        }
-                    )
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 8)
+                    VStack(spacing: 0) {
+                        playerHandle
+
+                        PlayerLyricsHeader(
+                            isLiked: isLiked,
+                            likeFlavor: currentLikeFlavor,
+                            onCloseLyrics: { withAnimation(panelAnimation) { showLyrics = false } },
+                            onArtistTap: { openCurrentArtist() },
+                            onToggleLike: {
+                                guard let song = np.queueSongs.indices.contains(np.queueIndex) ? np.queueSongs[np.queueIndex] : nil else { return }
+                                Task { await likeStore.toggle(song: song) }
+                            }
+                        )
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 8)
+                    }
+                    .contentShape(Rectangle())
+                    .gesture(pullToDismiss(height: geometry.size.height, forceEnabled: true))
                     .transition(.opacity)
 
                     LyricsView(showLyrics: $showLyrics, isFullScreen: true)
@@ -288,6 +292,8 @@ struct FullPlayerView: View {
                         .environment(\.colorScheme, .dark)
                         .transition(.opacity)
                 } else {
+                    playerHandle
+
                     VStack(spacing: 0) {
                         artworkArea(pageWidth: geometry.size.width)
 
@@ -376,8 +382,6 @@ struct FullPlayerView: View {
     private func closePanelOrPlayer() {
         if showQueue {
             showQueue = false
-        } else if showLyrics {
-            showLyrics = false
         } else if showComments {
             showComments = false
         } else {
@@ -494,8 +498,8 @@ struct FullPlayerView: View {
 
     // MARK: - Gestures
 
-    private func pullToDismiss(height: CGFloat) -> PlayerDismissGesture {
-        PlayerDismissGesture(isEnabled: !showsPanel && !showsFullscreenCover) { distance in
+    private func pullToDismiss(height: CGFloat, forceEnabled: Bool = false) -> PlayerDismissGesture {
+        PlayerDismissGesture(isEnabled: forceEnabled || (!showsPanel && !showsFullscreenCover)) { distance in
             pullDistance = max(0, distance)
         } onEnded: { distance, velocity in
             // Far enough (a fifth of the screen) or a quick flick closes it.
@@ -741,11 +745,15 @@ struct FullPlayerView: View {
                 .clipShape(RoundedRectangle(cornerRadius: Self.cardCoverRadius, style: .continuous))
                 .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
                 .frame(width: size.width, height: size.height)
-        } else {
+        } else if isVideo {
             cover(for: song)
                 .frame(width: size.width, height: size.height)
-                .overlay { if isVideo { video(song) } }
+                .overlay { video(song) }
                 .clipped()
+        } else {
+            ImmersiveMirrorCover(size: size) {
+                cover(for: song)
+            }
         }
     }
 

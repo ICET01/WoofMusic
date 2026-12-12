@@ -28,6 +28,7 @@
 		14B578DF2FF20DCD006B3990 /* Nuke in Frameworks */ = {isa = PBXBuildFile; productRef = 14B578DE2FF20DCC006B3990 /* Nuke */; };
 		14B578E52FF20DCF006B3990 /* Marquee in Frameworks */ = {isa = PBXBuildFile; productRef = 14B578E42FF20DCF006B3990 /* Marquee */; };
 		14B578F32FF21002006B3990 /* SwiftyTube in Frameworks */ = {isa = PBXBuildFile; productRef = 14B578F22FF21001006B3990 /* SwiftyTube */; };
+		14B578F62FF22002006B3990 /* WhisperKit in Frameworks */ = {isa = PBXBuildFile; productRef = 14B578F52FF22001006B3990 /* WhisperKit */; };
 		3112BB2A415EE13CE091285B /* WoofWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B70244B26F0C866E3505D33A /* WoofWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		5A11E0010000000000000001 /* WoofShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5A11E0010000000000000003 /* WoofShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
@@ -185,6 +186,7 @@
 				14B578DF2FF20DCD006B3990 /* Nuke in Frameworks */,
 				14B578E52FF20DCF006B3990 /* Marquee in Frameworks */,
 				14B578F32FF21002006B3990 /* SwiftyTube in Frameworks */,
+				14B578F62FF22002006B3990 /* WhisperKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -283,6 +285,7 @@
 				14B578DE2FF20DCC006B3990 /* Nuke */,
 				14B578E42FF20DCF006B3990 /* Marquee */,
 				14B578F22FF21001006B3990 /* SwiftyTube */,
+				14B578F52FF22001006B3990 /* WhisperKit */,
 			);
 			productName = Music;
 			productReference = 14B5762F2FF190EF006B3990 /* Music.app */;
@@ -396,6 +399,7 @@
 				14B578DD2FF20DCC006B3990 /* XCRemoteSwiftPackageReference "Nuke" */,
 				14B578E32FF20DCF006B3990 /* XCRemoteSwiftPackageReference "Marquee" */,
 				14B578F12FF21000006B3990 /* XCRemoteSwiftPackageReference "SwiftyTube" */,
+				14B578F42FF22000006B3990 /* XCRemoteSwiftPackageReference "WhisperKit" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 14B576302FF190EF006B3990 /* Products */;
@@ -657,7 +661,7 @@
 		14B5763B2FF190F0006B3990 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "Amber Brown Cobalt Coral Crimson Cyan Emerald FullCobalt FullCoral FullCrimson FullEmerald FullGold FullIndigo FullMint FullNoir FullRose FullSakura FullSlate FullViolet Gold Green Indigo Lime Mint Orange Peach Pink Purple Red Rose Sakura Sky Slate Teal Violet";
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "Amber Black Brown Cobalt Coral Crimson Cyan Emerald Gold Green Indigo Lavender Lime Magenta Mint Navy Orange Peach Pink Purple Red Rose Sakura Sky Slate Teal Turquoise Violet White";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Trop/Trop.entitlements;
@@ -692,7 +696,7 @@
 		14B5763C2FF190F0006B3990 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "Amber Brown Cobalt Coral Crimson Cyan Emerald FullCobalt FullCoral FullCrimson FullEmerald FullGold FullIndigo FullMint FullNoir FullRose FullSakura FullSlate FullViolet Gold Green Indigo Lime Mint Orange Peach Pink Purple Red Rose Sakura Sky Slate Teal Violet";
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "Amber Black Brown Cobalt Coral Crimson Cyan Emerald Gold Green Indigo Lavender Lime Magenta Mint Navy Orange Peach Pink Purple Red Rose Sakura Sky Slate Teal Turquoise Violet White";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Trop/Trop.entitlements;
@@ -969,6 +973,14 @@
 				minimumVersion = 0.0.9;
 			};
 		};
+		14B578F42FF22000006B3990 /* XCRemoteSwiftPackageReference "WhisperKit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/argmaxinc/WhisperKit.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.1.1;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -996,6 +1008,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 14B578F12FF21000006B3990 /* XCRemoteSwiftPackageReference "SwiftyTube" */;
 			productName = SwiftyTube;
+		};
+		14B578F52FF22001006B3990 /* WhisperKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 14B578F42FF22000006B3990 /* XCRemoteSwiftPackageReference "WhisperKit" */;
+			productName = WhisperKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

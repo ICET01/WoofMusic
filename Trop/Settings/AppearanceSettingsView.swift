@@ -26,21 +26,12 @@ struct AppearanceSettingsView: View {
             }
 
             Section {
-                classicAccentGrid
+                accentGrid
                     .padding(.vertical, 4)
             } header: {
-                Text("Classic Accent & Icon (24)")
+                Text("Accent Color & Icon (30)")
             } footer: {
-                Text("Changes buttons, highlights, tinted surfaces and the home-screen music note.")
-            }
-
-            Section {
-                signatureIconGrid
-                    .padding(.vertical, 4)
-            } header: {
-                Text("Signature Full-Color Icons (12)")
-            } footer: {
-                Text("Full-bleed coloured app icon with a white Liquid Glass note, plus matching interface theme.")
+                Text("Changes buttons, highlights, tinted surfaces and the home-screen app icon. Black and White stay readable in both Light and Dark mode.")
             }
 
             Section {
@@ -87,44 +78,25 @@ struct AppearanceSettingsView: View {
         .miniPlayerTracksScroll()
     }
 
-    private var classicAccentGrid: some View {
+    private var accentGrid: some View {
         LazyVGrid(columns: columns, spacing: 14) {
-            ForEach(AccentPreset.classic) { preset in
+            ForEach(AccentPreset.all) { preset in
                 Button {
                     applyAppIcon(for: preset)
                 } label: {
                     ZStack {
                         Circle()
-                            .fill(preset.color)
+                            .fill(preset.swatchColor)
                             .frame(width: 34, height: 34)
+                            .overlay {
+                                Circle()
+                                    .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
+                            }
                         if settings.accentName == preset.name {
                             Image(systemName: "checkmark")
                                 .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(preset.needsDarkCheckmark ? .black : .white)
                         }
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(preset.label)
-            }
-        }
-    }
-
-    private var signatureIconGrid: some View {
-        LazyVGrid(columns: columns, spacing: 14) {
-            ForEach(AccentPreset.signature) { preset in
-                Button {
-                    applyAppIcon(for: preset)
-                } label: {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(preset.name == "FullNoir" ? Color(white: 0.08) : preset.color)
-                            .frame(width: 40, height: 40)
-                            .shadow(color: preset.color.opacity(0.28), radius: 3, y: 2)
-
-                        Image(systemName: settings.accentName == preset.name ? "checkmark" : "music.note")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(.white)
                     }
                 }
                 .buttonStyle(.plain)

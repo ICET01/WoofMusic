@@ -423,6 +423,10 @@ extension DownloadManager {
 
             downloads[videoId] = .completed
             lastReportedProgress.removeValue(forKey: videoId)
+            // Pre-transcribe downloaded track locally so word-by-word AI lyrics are ready offline.
+            Task.detached(priority: .utility) {
+                _ = try? await LyricsService.shared.fetchLyrics(videoId: videoId)
+            }
             // One tap when the last download of a batch ends, not one per song.
             if !hasActiveDownloads { Haptics.success() }
             let totalElapsed = CFAbsoluteTimeGetCurrent() - downloadStart

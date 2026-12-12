@@ -153,15 +153,23 @@ struct AccentPreset: Identifiable, Hashable {
     let name: String
     let label: String
     let color: Color
-    var isFullIcon = false
+    let swatchColor: Color
+    var needsDarkCheckmark = false
 
     var id: String { name }
 
-    init(name: String, label: String? = nil, color: Color, isFullIcon: Bool = false) {
+    init(
+        name: String,
+        label: String? = nil,
+        color: Color,
+        swatchColor: Color? = nil,
+        needsDarkCheckmark: Bool = false
+    ) {
         self.name = name
         self.label = label ?? name
         self.color = color
-        self.isFullIcon = isFullIcon
+        self.swatchColor = swatchColor ?? color
+        self.needsDarkCheckmark = needsDarkCheckmark
     }
 
     /// The pre-baked alternate app icon matching this accent, or nil when
@@ -171,14 +179,30 @@ struct AccentPreset: Identifiable, Hashable {
         return name
     }
 
-    static let classic: [AccentPreset] = [
+    private static let adaptiveBlack = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.92, green: 0.92, blue: 0.95, alpha: 1)
+            : UIColor(red: 0.08, green: 0.08, blue: 0.1, alpha: 1)
+    })
+
+    private static let adaptiveWhite = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor.white
+            : UIColor(red: 0.22, green: 0.22, blue: 0.25, alpha: 1)
+    })
+
+    static let all: [AccentPreset] = [
         AccentPreset(name: "Default Blue", label: "Blue", color: Color(red: 0, green: 0.48, blue: 1)),
         AccentPreset(name: "Sky", color: Color(red: 0.08, green: 0.62, blue: 0.94)),
         AccentPreset(name: "Cyan", color: Color(red: 0.15, green: 0.7, blue: 0.9)),
+        AccentPreset(name: "Turquoise", color: Color(red: 0.03, green: 0.57, blue: 0.7)),
         AccentPreset(name: "Cobalt", color: Color(red: 0.12, green: 0.34, blue: 0.88)),
+        AccentPreset(name: "Navy", color: Color(red: 0.14, green: 0.25, blue: 0.62)),
         AccentPreset(name: "Indigo", color: Color(red: 0.33, green: 0.4, blue: 0.95)),
+        AccentPreset(name: "Lavender", color: Color(red: 0.55, green: 0.47, blue: 0.94)),
         AccentPreset(name: "Violet", color: Color(red: 0.48, green: 0.22, blue: 0.92)),
         AccentPreset(name: "Purple", color: Color(red: 0.6, green: 0.35, blue: 0.9)),
+        AccentPreset(name: "Magenta", color: Color(red: 0.78, green: 0.18, blue: 0.85)),
         AccentPreset(name: "Sakura", color: Color(red: 0.93, green: 0.29, blue: 0.6)),
         AccentPreset(name: "Pink", color: Color(red: 0.94, green: 0.35, blue: 0.66)),
         AccentPreset(name: "Rose", color: Color(red: 0.98, green: 0.18, blue: 0.28)),
@@ -195,25 +219,16 @@ struct AccentPreset: Identifiable, Hashable {
         AccentPreset(name: "Mint", color: Color(red: 0.11, green: 0.73, blue: 0.66)),
         AccentPreset(name: "Teal", color: Color(red: 0.12, green: 0.65, blue: 0.6)),
         AccentPreset(name: "Brown", color: Color(red: 0.62, green: 0.43, blue: 0.3)),
-        AccentPreset(name: "Slate", color: Color(red: 0.38, green: 0.45, blue: 0.55))
+        AccentPreset(name: "Slate", color: Color(red: 0.38, green: 0.45, blue: 0.55)),
+        AccentPreset(name: "Black", label: "Noir", color: adaptiveBlack, swatchColor: Color(red: 0.08, green: 0.08, blue: 0.1)),
+        AccentPreset(
+            name: "White",
+            label: "Blanc",
+            color: adaptiveWhite,
+            swatchColor: Color(red: 0.97, green: 0.97, blue: 0.98),
+            needsDarkCheckmark: true
+        )
     ]
-
-    static let signature: [AccentPreset] = [
-        AccentPreset(name: "FullRose", label: "Apple Rose", color: Color(red: 0.98, green: 0.18, blue: 0.28), isFullIcon: true),
-        AccentPreset(name: "FullCrimson", label: "Ruby", color: Color(red: 0.75, green: 0.12, blue: 0.14), isFullIcon: true),
-        AccentPreset(name: "FullCoral", label: "Sunset", color: Color(red: 1, green: 0.37, blue: 0.34), isFullIcon: true),
-        AccentPreset(name: "FullGold", label: "Solar Gold", color: Color(red: 0.85, green: 0.61, blue: 0.02), isFullIcon: true),
-        AccentPreset(name: "FullEmerald", label: "Emerald", color: Color(red: 0.04, green: 0.62, blue: 0.42), isFullIcon: true),
-        AccentPreset(name: "FullMint", label: "Arctic Mint", color: Color(red: 0.06, green: 0.58, blue: 0.53), isFullIcon: true),
-        AccentPreset(name: "FullCobalt", label: "Ocean", color: Color(red: 0.15, green: 0.39, blue: 0.92), isFullIcon: true),
-        AccentPreset(name: "FullIndigo", label: "Midnight", color: Color(red: 0.31, green: 0.27, blue: 0.9), isFullIcon: true),
-        AccentPreset(name: "FullViolet", label: "Cyber Violet", color: Color(red: 0.49, green: 0.23, blue: 0.93), isFullIcon: true),
-        AccentPreset(name: "FullSakura", label: "Neon Sakura", color: Color(red: 0.93, green: 0.28, blue: 0.6), isFullIcon: true),
-        AccentPreset(name: "FullSlate", label: "Titanium", color: Color(red: 0.25, green: 0.32, blue: 0.42), isFullIcon: true),
-        AccentPreset(name: "FullNoir", label: "OLED Noir", color: Color(red: 0.42, green: 0.45, blue: 0.52), isFullIcon: true)
-    ]
-
-    static let all: [AccentPreset] = classic + signature
 }
 
 @Observable

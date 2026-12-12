@@ -21,7 +21,7 @@ struct LyricsView: View {
 
     @Binding var showLyrics: Bool
     var isFullScreen = false
-    @AppStorage(LyricsState.karaokeEnabledKey) private var karaokeEnabled = false
+    @AppStorage(LyricsState.karaokeEnabledKey) private var karaokeEnabled = true
 
     @State private var lines: [LyricLine] = []
     @State private var isLoading = true
@@ -144,9 +144,18 @@ struct LyricsView: View {
     private var lyricsBody: some View {
         Group {
             if isLoading {
-                ProgressView()
-                    .tint(.white)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .tint(.white)
+                    if let status = LyricsState.shared.aiStatus {
+                        Text(status)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 32)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if lines.isEmpty {
                 ContentUnavailableView("No Lyrics", systemImage: "text.alignleft",
                                        description: Text("Lyrics are unavailable for this song."))

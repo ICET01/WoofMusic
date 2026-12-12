@@ -15,6 +15,7 @@ final class LyricsState {
     /// Songs with confirmed lyrics. Populated by preload/fetch.
     var availableVideoIds: Set<String> = []
     var providerName: String?
+    var aiStatus: String?
     var refreshToken: Int = 0
     /// The lyrics on screen have word-level timing, so karaoke can run.
     var hasWordTiming = false
@@ -50,7 +51,6 @@ actor LyricsService {
     private struct FetchResult: Sendable {
         let lines: [LyricLine]
         let providerName: String?
-        let query: LyricsQuery
     }
 
     func fetchLyrics(videoId: String) async throws -> [LyricLine] {
@@ -79,13 +79,12 @@ actor LyricsService {
         return nil
     }
 
-    /// Asks the providers. Songs without lyrics are remembered for a while.
+    /// Transcribes the song locally word-by-word using WhisperKit AI.
     private func fetchFresh(videoId: String) async throws -> [LyricLine] {
         // Stored before the first await, so callers arriving meanwhile share it.
         let flight = Task<FetchResult?, Error> {
-            guard let query = await resolveQuery(videoId: videoId) else { return nil }
-            let (lines, providerName) = try await LyricsManager.shared.fetchLyricsReturningProvider(query: query)
-            return FetchResult(lines: lines, providerName: providerName, query: query)
+            let lines = try await WhisperLyricsEngine.shared.transcribe(videoId: videoId)
+            return FetchResult(lines: lines, providerName: "Whisper IA locale")
         }
         inFlight[videoId] = flight
         let fetched: FetchResult?
@@ -93,27 +92,18 @@ actor LyricsService {
             fetched = try await flight.value
         } catch {
             inFlight.removeValue(forKey: videoId)
-            // `.notFound` means the providers answered; network errors are retried.
-            if case LyricsError.notFound = error {
-                notFoundUntil[videoId] = Date().addingTimeInterval(Self.notFoundTTL)
-            }
             if !error.isCancellation {
                 await updateAvailability(videoId: videoId, available: false)
             }
             throw error
         }
         inFlight.removeValue(forKey: videoId)
-        guard let result = fetched else {
+        guard let result = fetched, !result.lines.isEmpty else {
             await updateAvailability(videoId: videoId, available: false)
             throw LyricsError.notFound
         }
-        // Only cache successful lookups — empty results should be retried later
-        // since lyrics can be matched/published after playback starts.
-        if !result.lines.isEmpty {
-            cache[videoId] = result.lines
-            upgradeToWordTiming(videoId: videoId, query: result.query, shown: result.lines, excluding: result.providerName)
-        }
-        await updateAvailability(videoId: videoId, available: !result.lines.isEmpty, providerName: result.providerName)
+        cache[videoId] = result.lines
+        await updateAvailability(videoId: videoId, available: true, providerName: result.providerName)
         return result.lines
     }
 
@@ -163,37 +153,25 @@ actor LyricsService {
         }
     }
 
-    /// Re-fetches from providers; replaces any manual override with the fresh
-    /// result (explicit user intent), like Metrolist's refetchLyrics.
+    /// Re-transcribes locally with WhisperKit AI and replaces any cached override.
     func refetch(videoId: String) async {
         cache.removeValue(forKey: videoId)
+        customs.removeValue(forKey: videoId)
+        UserDefaults.standard.removeObject(forKey: Self.customKey(videoId))
+        UserDefaults.standard.removeObject(forKey: Self.customProviderKey(videoId))
         notFoundUntil.removeValue(forKey: videoId)
+        await WhisperLyricsEngine.shared.clearCache(for: videoId)
         func signalReload() {
             Task { await MainActor.run { LyricsState.shared.refreshToken += 1 } }
         }
-        guard let query = await resolveQuery(videoId: videoId),
-              let (foundLines, foundProvider) = try? await LyricsManager.shared.fetchLyricsReturningProvider(query: query),
-              !foundLines.isEmpty else {
+        guard let fetchedLines = try? await WhisperLyricsEngine.shared.transcribe(videoId: videoId),
+              !fetchedLines.isEmpty else {
             await updateAvailability(videoId: videoId, available: false)
             signalReload()
             return
         }
-        var fetchedLines = foundLines
-        var fetchedProvider = foundProvider
-        // The result is stored as the song's own copy, which later fetches
-        // never replace, so word timing for karaoke is looked up now.
-        if Self.wantsWordTiming(fetchedLines),
-           let wordTimed = await LyricsManager.shared.fetchWordTimed(query: query, excluding: fetchedProvider) {
-            fetchedLines = wordTimed.0
-            fetchedProvider = wordTimed.providerName
-        }
         cache[videoId] = fetchedLines
-        let raw = LyricsParsing.serializeLines(fetchedLines)
-        let provider = fetchedProvider ?? "Manual"
-        customs[videoId] = (fetchedLines, provider)
-        UserDefaults.standard.set(raw, forKey: Self.customKey(videoId))
-        UserDefaults.standard.set(provider, forKey: Self.customProviderKey(videoId))
-        await updateAvailability(videoId: videoId, available: true, providerName: provider)
+        await updateAvailability(videoId: videoId, available: true, providerName: "Whisper IA locale")
         signalReload()
     }
 
