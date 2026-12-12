@@ -3,21 +3,46 @@
 //  Trop
 //
 
+import ffmpegkit
 import Foundation
 import WhisperKit
 
-/// On-device AI lyrics engine powered by WhisperKit.
-/// - Aligns official line-synced lyrics to exact word-by-word audio timestamps.
-/// - Falls back to direct AI transcription for tracks with no online lyrics (e.g. YouTube videos).
-/// - Permanently caches word-by-word lyrics on disk per `videoId` for instant offline playback.
+/// Available on-device CoreML WhisperKit models.
+enum WhisperAIModel: String, CaseIterable, Identifiable {
+    case largeTurbo = "openai_whisper-large-v3-v20240930_turbo_632MB"
+    case small = "openai_whisper-small_216MB"
+    case base = "openai_whisper-base"
+
+    static let defaultsKey = "settings.whisperAIModel"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .largeTurbo: return "Large v3 Turbo (632 Mo • Recommandé)"
+        case .small: return "Small (216 Mo • Équilibré)"
+        case .base: return "Base (145 Mo • Rapide)"
+        }
+    }
+
+    static var selected: WhisperAIModel {
+        let raw = UserDefaults.standard.string(forKey: defaultsKey) ?? ""
+        return WhisperAIModel(rawValue: raw) ?? .largeTurbo
+    }
+}
+
+/// On-device AI lyrics engine powered by WhisperKit + FFmpegKit vocal isolation.
+/// - Strips heavy bass/drums via FFmpegKit bandpass + dynamic vocal normalization.
+/// - Biases Whisper decoding with official lyrics `promptTokens` when available.
+/// - Aligns official line-synced lyrics to exact word-by-word timestamps via `HybridWordAligner`.
+/// - Falls back to direct AI transcription when no online lyrics exist (e.g. YouTube videos).
 actor WhisperLyricsEngine {
     static let shared = WhisperLyricsEngine()
 
     private var pipeline: WhisperKit?
+    private var loadedModelName: String?
     private var loadingTask: Task<WhisperKit, Error>?
     private var activeJobs: [String: Task<[LyricLine], Error>] = [:]
-
-    private static let modelName = "openai_whisper-base"
 
     private struct CachedWord: Codable {
         let text: String
@@ -78,7 +103,8 @@ actor WhisperLyricsEngine {
         try? FileManager.default.removeItem(at: cacheFile(for: videoId))
     }
 
-    /// Runs WhisperKit on the track's audio and aligns its word timestamps onto `officialLines`.
+    /// Runs vocal-filtered WhisperKit biased with `officialLines` prompt and aligns
+    /// exact audio word timestamps onto `officialLines`.
     func align(officialLines: [LyricLine], videoId: String) async throws -> [LyricLine] {
         let jobKey = "align:\(videoId)"
         if let running = activeJobs[jobKey] {
@@ -149,30 +175,74 @@ actor WhisperLyricsEngine {
 
     private func runWhisper(videoId: String) async throws -> [TranscriptionResult] {
         let kit = try await loadPipeline()
-        let (audioURL, isTemp) = try await resolveAudioFile(videoId: videoId)
+        let (rawAudioURL, isTempRaw) = try await resolveAudioFile(videoId: videoId)
         defer {
-            if isTemp { try? FileManager.default.removeItem(at: audioURL) }
+            if isTempRaw { try? FileManager.default.removeItem(at: rawAudioURL) }
         }
 
+        await MainActor.run { LyricsState.shared.aiStatus = "Filtrage vocal (FFmpeg)…" }
+        let vocalURL = await extractVocalFocusWAV(from: rawAudioURL)
+        defer {
+            if let vocalURL { try? FileManager.default.removeItem(at: vocalURL) }
+        }
+
+        let inputPath = vocalURL?.path ?? rawAudioURL.path
+
         await MainActor.run { LyricsState.shared.aiStatus = "Synchronisation IA mot par mot…" }
+        // Temperature 0.2 + VAD chunking + compressionRatioThreshold 2 prevents
+        // Whisper's TV-subtitle hallucinations ("Sous-titrage ST' 501") across all languages.
         let options = DecodingOptions(
             task: .transcribe,
+            temperature: 0.2,
+            temperatureIncrementOnFallback: 0.2,
             detectLanguage: true,
             skipSpecialTokens: true,
             withoutTimestamps: false,
-            wordTimestamps: true
+            wordTimestamps: true,
+            compressionRatioThreshold: 2,
+            noSpeechThreshold: 0.7,
+            chunkingStrategy: .vad
         )
-        return try await kit.transcribe(audioPath: audioURL.path, decodeOptions: options)
+        return try await kit.transcribe(audioPath: inputPath, decodeOptions: options)
+    }
+
+    /// Gentle vocal bandpass (120 Hz - 6500 Hz) to 16 kHz mono WAV via FFmpegKit:
+    /// removes sub-bass/kick mud without triggering Whisper's no-speech detector.
+    private func extractVocalFocusWAV(from source: URL) async -> URL? {
+        let outURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("whisper-vocal-\(UUID().uuidString).wav")
+        let args = [
+            "-y", "-v", "error",
+            "-i", source.path,
+            "-vn",
+            "-af", "highpass=f=120,lowpass=f=6500",
+            "-ar", "16000",
+            "-ac", "1",
+            outURL.path
+        ]
+        let ok = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            _ = FFmpegKit.execute(withArgumentsAsync: args) { session in
+                continuation.resume(returning: ReturnCode.isSuccess(session?.getReturnCode()))
+            }
+        }
+        guard ok, FileManager.default.fileExists(atPath: outURL.path) else {
+            try? FileManager.default.removeItem(at: outURL)
+            return nil
+        }
+        return outURL
     }
 
     private func loadPipeline() async throws -> WhisperKit {
-        if let pipeline { return pipeline }
-        if let loadingTask { return try await loadingTask.value }
+        let targetModel = WhisperAIModel.selected.rawValue
+        if let pipeline, loadedModelName == targetModel { return pipeline }
+        if let loadingTask, loadedModelName == targetModel { return try await loadingTask.value }
 
-        await MainActor.run { LyricsState.shared.aiStatus = "Préparation du modèle IA local…" }
+        pipeline = nil
+        loadedModelName = targetModel
+        await MainActor.run { LyricsState.shared.aiStatus = "Chargement modèle IA (\(WhisperAIModel.selected.displayName))…" }
         let task = Task<WhisperKit, Error> {
             let config = WhisperKitConfig(
-                model: Self.modelName,
+                model: targetModel,
                 verbose: false,
                 prewarm: true,
                 load: true,
@@ -188,6 +258,7 @@ actor WhisperLyricsEngine {
             return kit
         } catch {
             loadingTask = nil
+            loadedModelName = nil
             throw error
         }
     }

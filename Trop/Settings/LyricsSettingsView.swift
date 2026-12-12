@@ -9,9 +9,24 @@ import SwiftUI
 
 struct LyricsSettingsView: View {
     @Environment(\.settingsStore) private var settings
+    @AppStorage(WhisperAIModel.defaultsKey) private var selectedModelRaw = WhisperAIModel.largeTurbo.rawValue
 
     var body: some View {
         List {
+            Section {
+                Picker(selection: $selectedModelRaw) {
+                    ForEach(WhisperAIModel.allCases) { model in
+                        Text(model.displayName).tag(model.rawValue)
+                    }
+                } label: {
+                    Label("Modèle IA mot-à-mot", systemImage: "waveform.and.magnifyingglass")
+                }
+            } header: {
+                Text("Synchronisation IA locale")
+            } footer: {
+                Text("Large v3 Turbo offre une précision bien supérieure en français/anglais avec filtre vocal FFmpeg intégré.")
+            }
+
             Section {
                 LabeledContent {
                     Menu {
