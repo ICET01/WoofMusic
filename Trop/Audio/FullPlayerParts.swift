@@ -266,21 +266,21 @@ struct ImmersiveMirrorCover<Content: View>: View {
         let ramp20 = max(6, mirrorDist * 0.2)
 
         ZStack {
-            // Stage 4 (20% -> 100%): full heavy Gaussian blur cloud.
+            // Stage 4 (20% -> 100%): balanced Gaussian blur cloud (halved from 64 -> 32).
             mirroredTiles(side: side)
-                .blur(radius: 64)
-                .scaleEffect(1.08)
+                .blur(radius: 32)
+                .scaleEffect(1.06)
 
-            // Stage 3 (10% -> 20%): medium-heavy Gaussian bridge.
+            // Stage 3 (10% -> 20%): medium Gaussian bridge.
             mirroredTiles(side: side)
-                .blur(radius: 26)
+                .blur(radius: 14)
                 .mask {
                     squareFeatherMask(side: side + ramp20 * 2.2, feather: max(10, ramp20 * 0.9))
                 }
 
-            // Stage 2 (0% -> 10%): soft mirror blur right outside the contour.
+            // Stage 2 (0% -> 10%): gentle mirror blur right outside the contour.
             mirroredTiles(side: side)
-                .blur(radius: 9)
+                .blur(radius: 5)
                 .mask {
                     squareFeatherMask(side: side + ramp20 * 0.9, feather: max(8, ramp20 * 0.7))
                 }
