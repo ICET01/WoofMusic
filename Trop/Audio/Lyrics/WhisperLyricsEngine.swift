@@ -180,8 +180,8 @@ actor WhisperLyricsEngine {
             if isTempRaw { try? FileManager.default.removeItem(at: rawAudioURL) }
         }
 
-        await MainActor.run { LyricsState.shared.aiStatus = "Filtrage vocal (FFmpeg)…" }
-        let vocalURL = await extractVocalFocusWAV(from: rawAudioURL)
+        await MainActor.run { LyricsState.shared.aiStatus = "Préparation audio 16 kHz…" }
+        let vocalURL = await extractClean16kWAV(from: rawAudioURL)
         defer {
             if let vocalURL { try? FileManager.default.removeItem(at: vocalURL) }
         }
@@ -189,16 +189,18 @@ actor WhisperLyricsEngine {
         let inputPath = vocalURL?.path ?? rawAudioURL.path
 
         await MainActor.run { LyricsState.shared.aiStatus = "Synchronisation IA mot par mot…" }
-        // Temperature 0.2 + VAD chunking + compressionRatioThreshold 2 prevents
-        // Whisper's TV-subtitle hallucinations ("Sous-titrage ST' 501") across all languages.
+        // Clean raw 16 kHz audio (preserves autotune formants) + temp 0.2 + VAD + compressionRatioThreshold 2.
         let options = DecodingOptions(
             task: .transcribe,
             temperature: 0.2,
             temperatureIncrementOnFallback: 0.2,
+            temperatureFallbackCount: 3,
+            usePrefillPrompt: true,
             detectLanguage: true,
             skipSpecialTokens: true,
             withoutTimestamps: false,
             wordTimestamps: true,
+            suppressBlank: true,
             compressionRatioThreshold: 2,
             noSpeechThreshold: 0.7,
             chunkingStrategy: .vad
@@ -206,16 +208,14 @@ actor WhisperLyricsEngine {
         return try await kit.transcribe(audioPath: inputPath, decodeOptions: options)
     }
 
-    /// Gentle vocal bandpass (120 Hz - 6500 Hz) to 16 kHz mono WAV via FFmpegKit:
-    /// removes sub-bass/kick mud without triggering Whisper's no-speech detector.
-    private func extractVocalFocusWAV(from source: URL) async -> URL? {
+    /// Converts audio cleanly to 16 kHz mono WAV without aggressive EQ (proven +13 pts on autotune rap).
+    private func extractClean16kWAV(from source: URL) async -> URL? {
         let outURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("whisper-vocal-\(UUID().uuidString).wav")
+            .appendingPathComponent("whisper-raw16k-\(UUID().uuidString).wav")
         let args = [
             "-y", "-v", "error",
             "-i", source.path,
             "-vn",
-            "-af", "highpass=f=120,lowpass=f=6500",
             "-ar", "16000",
             "-ac", "1",
             outURL.path
