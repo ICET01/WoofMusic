@@ -745,15 +745,11 @@ struct FullPlayerView: View {
                 .clipShape(RoundedRectangle(cornerRadius: Self.cardCoverRadius, style: .continuous))
                 .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
                 .frame(width: size.width, height: size.height)
-        } else if isVideo {
+        } else {
             cover(for: song)
                 .frame(width: size.width, height: size.height)
-                .overlay { video(song) }
+                .overlay { if isVideo { video(song) } }
                 .clipped()
-        } else {
-            ImmersiveMirrorCover(size: size) {
-                cover(for: song)
-            }
         }
     }
 

@@ -421,12 +421,13 @@ extension DownloadManager {
             )
             await register(entity)
 
+            // Bundle finalized word-by-word lyrics (official + Whisper forced alignment)
+            // directly into the download so audio, cover and word-timed lyrics are ready offline.
+            setProgress(0.95, for: videoId)
+            await LyricsService.shared.prepareOfflineWordTimedLyrics(for: song)
+
             downloads[videoId] = .completed
             lastReportedProgress.removeValue(forKey: videoId)
-            // Pre-transcribe downloaded track locally so word-by-word AI lyrics are ready offline.
-            Task.detached(priority: .utility) {
-                _ = try? await LyricsService.shared.fetchLyrics(videoId: videoId)
-            }
             // One tap when the last download of a batch ends, not one per song.
             if !hasActiveDownloads { Haptics.success() }
             let totalElapsed = CFAbsoluteTimeGetCurrent() - downloadStart

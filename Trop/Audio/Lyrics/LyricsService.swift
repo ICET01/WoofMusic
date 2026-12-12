@@ -51,6 +51,7 @@ actor LyricsService {
     private struct FetchResult: Sendable {
         let lines: [LyricLine]
         let providerName: String?
+        let query: LyricsQuery?
     }
 
     func fetchLyrics(videoId: String) async throws -> [LyricLine] {
@@ -68,6 +69,11 @@ actor LyricsService {
             await updateAvailability(videoId: videoId, available: !cached.isEmpty)
             return cached
         }
+        if let diskCached = await WhisperLyricsEngine.shared.cachedLyrics(for: videoId) {
+            cache[videoId] = diskCached
+            await updateAvailability(videoId: videoId, available: true, providerName: "Offline • Mot-à-mot")
+            return diskCached
+        }
         if let until = notFoundUntil[videoId], until > Date() {
             await updateAvailability(videoId: videoId, available: false)
             throw LyricsError.notFound
@@ -79,12 +85,18 @@ actor LyricsService {
         return nil
     }
 
-    /// Transcribes the song locally word-by-word using WhisperKit AI.
+    /// Hybrid engine: fetches official lyrics from existing providers first,
+    /// aligns line-only lyrics word-by-word with local WhisperKit AI, and falls
+    /// back to local WhisperKit transcription when no online lyrics exist.
     private func fetchFresh(videoId: String) async throws -> [LyricLine] {
-        // Stored before the first await, so callers arriving meanwhile share it.
         let flight = Task<FetchResult?, Error> {
-            let lines = try await WhisperLyricsEngine.shared.transcribe(videoId: videoId)
-            return FetchResult(lines: lines, providerName: "Whisper IA locale")
+            if let query = await resolveQuery(videoId: videoId),
+               let (lines, providerName) = try? await LyricsManager.shared.fetchLyricsReturningProvider(query: query),
+               !lines.isEmpty {
+                return FetchResult(lines: lines, providerName: providerName, query: query)
+            }
+            let aiLines = try await WhisperLyricsEngine.shared.transcribe(videoId: videoId)
+            return FetchResult(lines: aiLines, providerName: "Whisper IA", query: nil)
         }
         inFlight[videoId] = flight
         let fetched: FetchResult?
@@ -103,8 +115,81 @@ actor LyricsService {
             throw LyricsError.notFound
         }
         cache[videoId] = result.lines
+        if result.lines.contains(where: { $0.words != nil }) {
+            await WhisperLyricsEngine.shared.saveCachedLyrics(result.lines, for: videoId)
+        } else {
+            alignOfficialLyricsInBackground(videoId: videoId, query: result.query, shown: result.lines, providerName: result.providerName)
+        }
         await updateAvailability(videoId: videoId, available: true, providerName: result.providerName)
         return result.lines
+    }
+
+    /// Bundles finalized word-by-word lyrics into a downloaded song (official word-timed
+    /// provider -> official lines aligned with WhisperKit -> WhisperKit fallback).
+    func prepareOfflineWordTimedLyrics(for song: SongItem) async {
+        let videoId = song.videoId
+        if let existing = await WhisperLyricsEngine.shared.cachedLyrics(for: videoId),
+           existing.contains(where: { $0.words != nil }) {
+            cache[videoId] = existing
+            return
+        }
+        let artist = song.artists.map(\.name).joined(separator: ", ")
+        let query = LyricsQuery(title: song.title, artist: artist, album: song.album?.name, duration: song.duration)
+
+        if let (lines, provider) = try? await LyricsManager.shared.fetchLyricsReturningProvider(query: query), !lines.isEmpty {
+            if lines.contains(where: { $0.words != nil }) {
+                cache[videoId] = lines
+                await WhisperLyricsEngine.shared.saveCachedLyrics(lines, for: videoId)
+                return
+            }
+            if let wordTimed = await LyricsManager.shared.fetchWordTimed(query: query, excluding: provider) {
+                cache[videoId] = wordTimed.0
+                await WhisperLyricsEngine.shared.saveCachedLyrics(wordTimed.0, for: videoId)
+                return
+            }
+            if let aligned = try? await WhisperLyricsEngine.shared.align(officialLines: lines, videoId: videoId) {
+                cache[videoId] = aligned
+                return
+            }
+            cache[videoId] = lines
+            await WhisperLyricsEngine.shared.saveCachedLyrics(lines, for: videoId)
+            return
+        }
+
+        if let aiLines = try? await WhisperLyricsEngine.shared.transcribe(videoId: videoId) {
+            cache[videoId] = aiLines
+        }
+    }
+
+    /// Upgrades line-only official lyrics to word-by-word timing: first checks
+    /// word-timed providers, then runs local WhisperKit forced alignment on the official text.
+    private func alignOfficialLyricsInBackground(
+        videoId: String,
+        query: LyricsQuery?,
+        shown: [LyricLine],
+        providerName: String?
+    ) {
+        let shownId = shown.first?.id
+        Task {
+            if let query, let wordTimed = await LyricsManager.shared.fetchWordTimed(query: query, excluding: providerName),
+               customs[videoId] == nil, cache[videoId]?.first?.id == shownId {
+                cache[videoId] = wordTimed.0
+                await WhisperLyricsEngine.shared.saveCachedLyrics(wordTimed.0, for: videoId)
+                await updateAvailability(videoId: videoId, available: true, providerName: wordTimed.providerName)
+                await MainActor.run {
+                    if NowPlaying.shared.videoId == videoId { LyricsState.shared.refreshToken += 1 }
+                }
+                return
+            }
+            guard let aligned = try? await WhisperLyricsEngine.shared.align(officialLines: shown, videoId: videoId),
+                  customs[videoId] == nil, cache[videoId]?.first?.id == shownId else { return }
+            cache[videoId] = aligned
+            let label = providerName.map { "\($0) + IA" } ?? "IA Aligné"
+            await updateAvailability(videoId: videoId, available: true, providerName: label)
+            await MainActor.run {
+                if NowPlaying.shared.videoId == videoId { LyricsState.shared.refreshToken += 1 }
+            }
+        }
     }
 
     // MARK: - Manual Manipulations (edit / refetch / search selection / copy)
@@ -153,7 +238,7 @@ actor LyricsService {
         }
     }
 
-    /// Re-transcribes locally with WhisperKit AI and replaces any cached override.
+    /// Re-fetches official lyrics + re-runs hybrid word-by-word alignment.
     func refetch(videoId: String) async {
         cache.removeValue(forKey: videoId)
         customs.removeValue(forKey: videoId)
@@ -164,14 +249,7 @@ actor LyricsService {
         func signalReload() {
             Task { await MainActor.run { LyricsState.shared.refreshToken += 1 } }
         }
-        guard let fetchedLines = try? await WhisperLyricsEngine.shared.transcribe(videoId: videoId),
-              !fetchedLines.isEmpty else {
-            await updateAvailability(videoId: videoId, available: false)
-            signalReload()
-            return
-        }
-        cache[videoId] = fetchedLines
-        await updateAvailability(videoId: videoId, available: true, providerName: "Whisper IA locale")
+        _ = try? await fetchFresh(videoId: videoId)
         signalReload()
     }
 

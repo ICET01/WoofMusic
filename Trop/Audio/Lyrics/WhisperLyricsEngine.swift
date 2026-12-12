@@ -6,15 +6,16 @@
 import Foundation
 import WhisperKit
 
-/// On-device AI lyrics transcription engine powered by WhisperKit.
-/// Works on any YouTube song or video, produces word-by-word timestamps,
-/// and permanently caches results on disk per `videoId`.
+/// On-device AI lyrics engine powered by WhisperKit.
+/// - Aligns official line-synced lyrics to exact word-by-word audio timestamps.
+/// - Falls back to direct AI transcription for tracks with no online lyrics (e.g. YouTube videos).
+/// - Permanently caches word-by-word lyrics on disk per `videoId` for instant offline playback.
 actor WhisperLyricsEngine {
     static let shared = WhisperLyricsEngine()
 
     private var pipeline: WhisperKit?
     private var loadingTask: Task<WhisperKit, Error>?
-    private var activeTranscriptions: [String: Task<[LyricLine], Error>] = [:]
+    private var activeJobs: [String: Task<[LyricLine], Error>] = [:]
 
     private static let modelName = "openai_whisper-base"
 
@@ -59,7 +60,8 @@ actor WhisperLyricsEngine {
         }
     }
 
-    private func saveCache(_ lines: [LyricLine], for videoId: String) {
+    func saveCachedLyrics(_ lines: [LyricLine], for videoId: String) {
+        guard !lines.isEmpty else { return }
         let payload = lines.map { line in
             CachedLine(
                 text: line.text,
@@ -76,47 +78,91 @@ actor WhisperLyricsEngine {
         try? FileManager.default.removeItem(at: cacheFile(for: videoId))
     }
 
-    func transcribe(videoId: String) async throws -> [LyricLine] {
-        if let cached = cachedLyrics(for: videoId) {
-            return cached
-        }
-        if let running = activeTranscriptions[videoId] {
+    /// Runs WhisperKit on the track's audio and aligns its word timestamps onto `officialLines`.
+    func align(officialLines: [LyricLine], videoId: String) async throws -> [LyricLine] {
+        let jobKey = "align:\(videoId)"
+        if let running = activeJobs[jobKey] {
             return try await running.value
         }
 
         let task = Task<[LyricLine], Error> {
-            let kit = try await loadPipeline()
-            let (audioURL, isTemp) = try await resolveAudioFile(videoId: videoId)
-            defer {
-                if isTemp { try? FileManager.default.removeItem(at: audioURL) }
-            }
+            let whisperWords = try await extractWordTimings(videoId: videoId)
+            let aligned = HybridWordAligner.align(officialLines: officialLines, whisperWords: whisperWords)
+            saveCachedLyrics(aligned, for: videoId)
+            return aligned
+        }
+        return try await track(jobKey: jobKey, task: task)
+    }
 
-            await MainActor.run { LyricsState.shared.aiStatus = "Transcription IA mot par mot…" }
-            let options = DecodingOptions(
-                task: .transcribe,
-                detectLanguage: true,
-                skipSpecialTokens: true,
-                withoutTimestamps: false,
-                wordTimestamps: true
-            )
-            let results = try await kit.transcribe(audioPath: audioURL.path, decodeOptions: options)
-            let lines = Self.convert(results: results)
-            guard !lines.isEmpty else { throw LyricsError.notFound }
-            saveCache(lines, for: videoId)
-            await MainActor.run { LyricsState.shared.aiStatus = nil }
-            return lines
+    /// Direct WhisperKit transcription fallback when no online provider has lyrics.
+    func transcribe(videoId: String) async throws -> [LyricLine] {
+        if let cached = cachedLyrics(for: videoId) {
+            return cached
+        }
+        let jobKey = "transcribe:\(videoId)"
+        if let running = activeJobs[jobKey] {
+            return try await running.value
         }
 
-        activeTranscriptions[videoId] = task
+        let task = Task<[LyricLine], Error> {
+            let results = try await runWhisper(videoId: videoId)
+            let lines = Self.convert(results: results)
+            guard !lines.isEmpty else { throw LyricsError.notFound }
+            saveCachedLyrics(lines, for: videoId)
+            return lines
+        }
+        return try await track(jobKey: jobKey, task: task)
+    }
+
+    private func track(jobKey: String, task: Task<[LyricLine], Error>) async throws -> [LyricLine] {
+        activeJobs[jobKey] = task
         do {
             let lines = try await task.value
-            activeTranscriptions.removeValue(forKey: videoId)
+            activeJobs.removeValue(forKey: jobKey)
+            await MainActor.run { LyricsState.shared.aiStatus = nil }
             return lines
         } catch {
-            activeTranscriptions.removeValue(forKey: videoId)
+            activeJobs.removeValue(forKey: jobKey)
             await MainActor.run { LyricsState.shared.aiStatus = nil }
             throw error
         }
+    }
+
+    private func extractWordTimings(videoId: String) async throws -> [LyricWord] {
+        let results = try await runWhisper(videoId: videoId)
+        var words: [LyricWord] = []
+        for result in results {
+            for segment in result.segments {
+                for word in segment.words ?? [] {
+                    let cleaned = Self.clean(word.word)
+                    guard !cleaned.isEmpty else { continue }
+                    words.append(LyricWord(
+                        text: cleaned,
+                        startTime: TimeInterval(word.start),
+                        endTime: TimeInterval(word.end)
+                    ))
+                }
+            }
+        }
+        return words
+    }
+
+    private func runWhisper(videoId: String) async throws -> [TranscriptionResult] {
+        let kit = try await loadPipeline()
+        let (audioURL, isTemp) = try await resolveAudioFile(videoId: videoId)
+        defer {
+            if isTemp { try? FileManager.default.removeItem(at: audioURL) }
+        }
+
+        await MainActor.run { LyricsState.shared.aiStatus = "Synchronisation IA mot par mot…" }
+        let options = DecodingOptions(
+            task: .transcribe,
+            detectLanguage: true,
+            skipSpecialTokens: true,
+            withoutTimestamps: false,
+            wordTimestamps: true
+        )
+        return try await kit.transcribe(audioPath: audioURL.path, decodeOptions: options)
     }
 
     private func loadPipeline() async throws -> WhisperKit {
@@ -152,7 +198,6 @@ actor WhisperLyricsEngine {
             return (local, false)
         }
 
-        await MainActor.run { LyricsState.shared.aiStatus = "Récupération audio pour IA…" }
         let resolved = try await PlaybackManager.shared.resolve(videoId: videoId, forDownload: true)
         guard let streamURL = URL(string: resolved.streamUrl) else {
             throw LyricsError.notFound
