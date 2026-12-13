@@ -142,7 +142,10 @@ struct LyricsView: View {
     // MARK: - Lyrics Body
 
     /// The AI is writing this song's lyrics: more lines are on their way.
-    private var isListening: Bool { LyricsState.shared.listeningVideoId == np.videoId }
+    private var isListening: Bool {
+        guard let videoId = np.videoId else { return false }
+        return LyricsState.shared.listeningIds.contains(videoId)
+    }
 
     private var lyricsBody: some View {
         Group {

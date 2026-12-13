@@ -16,9 +16,9 @@ final class LyricsState {
     var availableVideoIds: Set<String> = []
     var providerName: String?
     var refreshToken: Int = 0
-    /// The song whose lyrics the AI is writing right now: the panel keeps a
+    /// The songs whose lyrics the AI is writing right now: their panel keeps a
     /// skeleton under the lines it has, because more are coming.
-    var listeningVideoId: String?
+    var listeningIds: Set<String> = []
     /// The lyrics on screen have word-level timing, so karaoke can run.
     var hasWordTiming = false
     /// Bumped on each karaoke start or stop; the player's play button greets it.
@@ -36,6 +36,9 @@ actor LyricsService {
     static let shared = LyricsService()
 
     private var cache: [String: [LyricLine]] = [:]
+    /// Songs the AI is writing lyrics for: they count as having lyrics even
+    /// before the first words land.
+    private var listening: Set<String> = []
     private var customs: [String: (lines: [LyricLine], providerName: String)] = [:]
     /// Nil result: no query could be built for the song (not cached as not found).
     private var inFlight: [String: Task<FetchResult?, Error>] = [:]
@@ -68,7 +71,7 @@ actor LyricsService {
             return custom.lines
         }
         if let cached = cache[videoId] {
-            await updateAvailability(videoId: videoId, available: !cached.isEmpty)
+            await updateAvailability(videoId: videoId, available: !cached.isEmpty || listening.contains(videoId))
             return cached
         }
         if let diskCached = await WhisperLyricsEngine.shared.cachedLyrics(for: videoId) {
@@ -115,7 +118,6 @@ actor LyricsService {
             }
             // No waiting for the AI: the words come in through `aiHeard`, piece by piece.
             let heard = await WhisperLyricsEngine.shared.start(videoId: videoId)
-            await MainActor.run { LyricsState.shared.listeningVideoId = videoId }
             return FetchResult(lines: heard, providerName: "Whisper IA", query: nil)
         }
         inFlight[videoId] = flight
@@ -256,13 +258,20 @@ actor LyricsService {
         }
     }
 
+    /// The AI started on this song: the panel shows a skeleton where its lines will go.
+    func aiStarted(_ videoId: String) async {
+        listening.insert(videoId)
+        await MainActor.run { _ = LyricsState.shared.listeningIds.insert(videoId) }
+    }
+
     /// The AI is done with this song, or stopped. Lyrics it left half-written are
     /// dropped, so opening the song again starts it over.
-    func aiEnded(_ videoId: String, wroteLyrics: Bool) async {
-        if !wroteLyrics, cache[videoId]?.contains(where: { $0.words != nil }) == true { cache[videoId] = nil }
+    func aiEnded(_ videoId: String, wroteLyrics: Bool, hasNoLyrics: Bool) async {
+        listening.remove(videoId)
+        if !wroteLyrics { cache[videoId] = nil }
+        if hasNoLyrics { await updateAvailability(videoId: videoId, available: false) }
         await MainActor.run {
-            guard LyricsState.shared.listeningVideoId == videoId else { return }
-            LyricsState.shared.listeningVideoId = nil
+            LyricsState.shared.listeningIds.remove(videoId)
             if NowPlaying.shared.videoId == videoId { LyricsState.shared.refreshToken += 1 }
         }
     }

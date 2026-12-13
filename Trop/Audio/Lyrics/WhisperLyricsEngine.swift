@@ -37,7 +37,7 @@ enum WhisperAIModel: String, CaseIterable, Identifiable {
 }
 
 /// On-device AI lyrics engine powered by WhisperKit.
-/// - Listens in 20-second pieces, starting with the one playing, so words come in seconds (`LyricWindows`).
+/// - Listens in short pieces, starting with the one playing, so words come in seconds (`LyricWindows`).
 /// - Aligns official line-synced lyrics to exact word-by-word timestamps via `HybridWordAligner`.
 /// - Falls back to direct AI transcription when no online lyrics exist (e.g. YouTube videos).
 actor WhisperLyricsEngine {
@@ -154,12 +154,15 @@ actor WhisperLyricsEngine {
         if keep { kept.insert(videoId) }
         if let running = jobs[videoId] { return running }
         let task = Task<[LyricLine], Error> {
+            // Marked as listening from inside the job, and cleared by `end`, so the
+            // panel's skeleton always goes away, however fast the job ends.
+            await LyricsService.shared.aiStarted(videoId)
             do {
                 let lines = try await listen(to: videoId, officialLines: officialLines)
-                end(videoId, .success(lines))
+                await end(videoId, .success(lines), hadOfficialLines: officialLines != nil)
                 return lines
             } catch {
-                end(videoId, .failure(error))
+                await end(videoId, .failure(error), hadOfficialLines: officialLines != nil)
                 throw error
             }
         }
@@ -168,14 +171,21 @@ actor WhisperLyricsEngine {
         return task
     }
 
-    private func end(_ videoId: String, _ result: Result<[LyricLine], Error>) {
+    private func end(_ videoId: String, _ result: Result<[LyricLine], Error>, hadOfficialLines: Bool) async {
         jobs[videoId] = nil
         order.removeAll { $0 == videoId }
         kept.remove(videoId)
         heardSoFar[videoId] = nil
         // Lyrics left half-written must not look finished when the song is opened again.
         let written = (try? result.get())?.isEmpty == false
-        Task { await LyricsService.shared.aiEnded(videoId, wroteLyrics: written) }
+        // A song skipped mid-job isn't a song without lyrics: only a real failure is.
+        var stopped = false
+        if case .failure(let error) = result { stopped = error is CancellationError }
+        await LyricsService.shared.aiEnded(
+            videoId,
+            wroteLyrics: written,
+            hasNoLyrics: !written && !stopped && !hadOfficialLines
+        )
     }
 
     private func listen(to videoId: String, officialLines: [LyricLine]?) async throws -> [LyricLine] {
