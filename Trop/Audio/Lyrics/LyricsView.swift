@@ -872,19 +872,45 @@ private struct KaraokeRenderer: TextRenderer {
                              wordWidth: CGFloat, in context: inout GraphicsContext) {
         let progress = min(1, max(0, (time - timing.start) / max(timing.end - timing.start, 0.01)))
         let rect = run.typographicBounds.rect
-        let sungWidth = progress * wordWidth - before
-        if progress >= 1 || sungWidth >= rect.width {
+        if progress >= 1 {
             context.draw(run)
             return
         }
         var upcoming = context
         upcoming.opacity = 0.35
         upcoming.draw(run)
-        guard sungWidth > 0 else { return }
-        var sung = context
-        // Tall clip so only the horizontal edge cuts glyphs.
-        sung.clip(to: Path(CGRect(x: rect.minX, y: rect.minY - rect.height,
-                                  width: sungWidth, height: rect.height * 3)))
-        sung.draw(run)
+        guard progress > 0 else { return }
+
+        // Soft Apple Music-style feathered gradient sweep masked strictly onto the letter glyphs.
+        let feather = min(max(16, rect.width * 0.36), 30)
+        let sweepTotal = wordWidth + feather
+        let edgeInRun = progress * sweepTotal - before
+        guard edgeInRun > 0 else { return }
+
+        let fadeStartX = rect.minX + edgeInRun - feather
+        let fadeEndX = rect.minX + edgeInRun
+        let maskRect = CGRect(
+            x: rect.minX - 2,
+            y: rect.minY - rect.height,
+            width: rect.width + 4,
+            height: rect.height * 3
+        )
+
+        context.drawLayer { layer in
+            layer.draw(run)
+            layer.blendMode = .destinationIn
+            layer.fill(
+                Path(maskRect),
+                with: .linearGradient(
+                    Gradient(stops: [
+                        .init(color: .white, location: 0),
+                        .init(color: .white.opacity(0.65), location: 0.45),
+                        .init(color: .clear, location: 1)
+                    ]),
+                    startPoint: CGPoint(x: fadeStartX, y: rect.midY),
+                    endPoint: CGPoint(x: fadeEndX, y: rect.midY)
+                )
+            )
+        }
     }
 }

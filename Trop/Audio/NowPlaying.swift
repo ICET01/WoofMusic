@@ -323,7 +323,17 @@ final class NowPlaying {
     }
 
     func playPrevious() {
-        guard let previous = previousIndex, !isResolvingNext else { return }
+        // Apple Music behavior: past 5 seconds, restart the current track; otherwise go to the previous track.
+        if currentTime > 5 {
+            PlayerController.shared.seek(to: 0)
+            currentTime = 0
+            return
+        }
+        guard let previous = previousIndex, !isResolvingNext else {
+            PlayerController.shared.seek(to: 0)
+            currentTime = 0
+            return
+        }
         lastManualSkipTime = Date()
         playNextEnd = nil
         queueIndex = previous
