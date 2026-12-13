@@ -29,7 +29,7 @@ final class DownloadManager: ObservableObject {
     @Published private(set) var isLoaded = false
 
     nonisolated private static let minimumAudioBytes = 8_192
-    private static let maxConcurrentDownloads = 3
+    private static let maxConcurrentDownloads = 6
 
     private let fileManager = FileManager.default
     private let pathMonitor = NWPathMonitor()
@@ -38,6 +38,8 @@ final class DownloadManager: ObservableObject {
     /// The current run of each download. `delete` drops the entry, so a run
     /// whose token is gone or replaced stops at its next check.
     private var downloadTokens: [String: UUID] = [:]
+    /// Running downloads nobody asked for: no batch, no haptics, no errors, and they don't hold up a profile change.
+    private var automaticIds: Set<String> = []
     private var lastReportedProgress: [String: Double] = [:]
     private var activeFFmpegSessions: [String: FFmpegSession] = [:]
     private var runningDownloadCount = 0
@@ -69,7 +71,7 @@ final class DownloadManager: ObservableObject {
         Task { await reload() }
     }
 
-    private var isOnWiFi: Bool {
+    var isOnWiFi: Bool {
         // Until the first path update arrives, don't block downloads.
         guard let currentPath else { return true }
         return currentPath.usesInterfaceType(.wifi) == true
@@ -167,31 +169,24 @@ final class DownloadManager: ObservableObject {
         apply(rebuilt)
         isLoaded = true
         loadCovers()
-        startOneTimeOfflineLyricsBackfillIfNeeded()
+        prepareMissingLyrics()
+        SmartDownloads.shared.refill()
     }
 
-    private static let lyricsBackfillDoneKey = "lyrics.offlineBackfillCompleted.v1"
-    private var isBackfillingLyrics = false
+    private var isPreparingLyrics = false
 
-    /// Automatically runs once in the background for already-downloaded tracks that
-    /// predate word-timed AI lyrics, skipping any track already cached on disk.
-    private func startOneTimeOfflineLyricsBackfillIfNeeded() {
-        guard !isBackfillingLyrics,
-              !UserDefaults.standard.bool(forKey: Self.lyricsBackfillDoneKey) else { return }
-        let pendingSongs = tracks.map { SongItem(entity: $0) }
-        guard !pendingSongs.isEmpty else { return }
-        isBackfillingLyrics = true
-        Task.detached(priority: .utility) {
-            for song in pendingSongs {
-                if await WhisperLyricsEngine.shared.cachedLyrics(for: song.videoId) != nil {
-                    continue
-                }
-                await LyricsService.shared.prepareOfflineWordTimedLyrics(for: song)
-            }
-            UserDefaults.standard.set(true, forKey: Self.lyricsBackfillDoneKey)
-            await MainActor.run {
-                DownloadManager.shared.isBackfillingLyrics = false
-            }
+    /// Word-timed lyrics for the downloads that don't have them yet.
+    private func prepareMissingLyrics() {
+        guard !isPreparingLyrics else { return }
+        isPreparingLyrics = true
+        Task {
+            defer { isPreparingLyrics = false }
+            // The network is known by then. Offline, the AI would write lyrics that exist online.
+            try? await Task.sleep(for: .seconds(5))
+            guard currentPath?.status == .satisfied else { return }
+            let done = await LyricsService.shared.offlineDone
+            let songs = tracks.filter { !done.contains($0.id) }.map { SongItem(entity: $0) }
+            await inParallel(songs, limit: 4) { await LyricsService.shared.prepareDownloaded($0) }
         }
     }
 
@@ -345,10 +340,10 @@ extension DownloadManager {
     }
 
     /// A download started with nothing running begins a new run.
-    var hasActiveDownloads: Bool { Self.hasActive(downloads) }
+    var hasActiveDownloads: Bool { hasActive(downloads) }
 
-    nonisolated static func hasActive(_ downloads: [String: DownloadState]) -> Bool {
-        downloads.values.contains(where: \.isDownloading)
+    func hasActive(_ downloads: [String: DownloadState]) -> Bool {
+        downloads.contains { $0.value.isDownloading && !automaticIds.contains($0.key) }
     }
 
     /// Shows the downloads of the profile that just became active.
@@ -380,14 +375,24 @@ extension DownloadManager {
         batchIds = []
     }
 
-    func download(song: SongItem) async {
+    func download(song: SongItem, isAutomatic: Bool = false) async {
         guard song.isAvailable, !LocalSong.isLocal(song.videoId) else { return }
         let videoId = song.videoId
         if case .downloading = downloads[videoId] {
             Log.downloadManager.debug("Download already in progress for \(videoId)")
+            // Asked for now, so it counts like the others.
+            if !isAutomatic, automaticIds.remove(videoId) != nil, !batchIds.contains(videoId) { joinBatch([videoId]) }
             return
         }
-        if !batchIds.contains(videoId) { joinBatch([videoId]) }
+        if isAutomatic {
+            automaticIds.insert(videoId)
+        } else if !batchIds.contains(videoId) {
+            joinBatch([videoId])
+        }
+        defer {
+            // Nobody asked for it, so nobody is told it failed.
+            if automaticIds.remove(videoId) != nil, case .failed = downloads[videoId] { downloads[videoId] = .notStarted }
+        }
         // Claim the id before the first suspension so a second call stops at the guard above.
         let token = UUID()
         downloadTokens[videoId] = token
@@ -446,16 +451,12 @@ extension DownloadManager {
                 downloadedAt: Date()
             )
             await register(entity)
-
-            // Bundle finalized word-by-word lyrics (official + Whisper forced alignment)
-            // directly into the download so audio, cover and word-timed lyrics are ready offline.
-            setProgress(0.95, for: videoId)
-            await LyricsService.shared.prepareOfflineWordTimedLyrics(for: song)
-
             downloads[videoId] = .completed
+            // After the download, so the next song doesn't wait for the lyrics.
+            Task { await LyricsService.shared.prepareDownloaded(song) }
             lastReportedProgress.removeValue(forKey: videoId)
             // One tap when the last download of a batch ends, not one per song.
-            if !hasActiveDownloads { Haptics.success() }
+            if !automaticIds.contains(videoId), !hasActiveDownloads { Haptics.success() }
             let totalElapsed = CFAbsoluteTimeGetCurrent() - downloadStart
             Log.downloadManager.debug("DONE \(String(format: "%.1f", totalElapsed))s total: \(artist) - \(song.title)")
         } catch {
@@ -591,7 +592,7 @@ extension DownloadManager {
             try? fileManager.removeItem(at: fileURL)
         }
         downloads[videoId] = .failed(Self.userFacingDownloadError(error))
-        Haptics.error()
+        if !automaticIds.contains(videoId) { Haptics.error() }
         lastReportedProgress.removeValue(forKey: videoId)
         let reason: String
         if case .invalidAudio(let detail)? = error as? DownloadError {
@@ -749,6 +750,7 @@ extension DownloadManager {
     }
 
     private func cancelAllActiveDownloads() {
+        SmartDownloads.shared.stop()
         cancelQueuedDownloads { _ in true }
         downloadTokens.removeAll()
         for session in activeFFmpegSessions.values {

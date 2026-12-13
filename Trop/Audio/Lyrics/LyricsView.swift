@@ -85,7 +85,7 @@ struct LyricsView: View {
             await translate(with: session)
         }
         .onChange(of: LyricsState.shared.refreshToken) { _, _ in
-            Task { await loadLyrics() }
+            Task { await refreshLyrics() }
         }
         .sheet(item: $shareCardLine) { line in
             LyricShareComposer(videoId: np.videoId ?? "", lines: lines, initialLineID: line.id)
@@ -502,28 +502,54 @@ struct LyricsView: View {
 
     // MARK: - Data
 
-    private func loadLyrics() async {
+    /// New timing for the same lines only changes their words; the scroll and translation stay.
+    private func refreshLyrics() async {
+        if !isLoading, let videoId = np.videoId,
+           let result = try? await LyricsService.shared.fetchLyrics(videoId: videoId),
+           videoId == np.videoId, !isLoading {
+            let updated = Self.sungLines(in: result)
+            if updated.map(\.text) == lines.map(\.text) {
+                LyricsState.shared.hasWordTiming = result.contains { $0.words != nil }
+                lines = updated
+                return
+            }
+        }
+        await loadLyrics(isRefresh: true)
+    }
+
+    /// A refresh keeps the current lines on screen until the new ones are there.
+    private func loadLyrics(isRefresh: Bool = false) async {
         // Song changes and refreshes can overlap; only the newest load
         // may write results or clear the loading state.
         loadGeneration += 1
         let generation = loadGeneration
-        isLoading = true
+        if !isRefresh { isLoading = true }
         defer { if generation == loadGeneration { isLoading = false } }
         guard let videoId = np.videoId else {
             lines = []
             LyricsState.shared.hasWordTiming = false
             return
         }
-        clearForNewSong()
+        if !isRefresh { clearForNewSong() }
 
         guard !Task.isCancelled else { return }
         do {
             let result = try await LyricsService.shared.fetchLyrics(videoId: videoId)
             guard generation == loadGeneration else { return }
+            romanizedLines = []
             await show(result)
         } catch {
-            if generation == loadGeneration { LyricsState.shared.hasWordTiming = false }
+            if generation == loadGeneration {
+                lines = []
+                LyricsState.shared.hasWordTiming = false
+            }
         }
+    }
+
+    /// The lines without instrumental markers, unless the song has nothing else.
+    private static func sungLines(in all: [LyricLine]) -> [LyricLine] {
+        let sung = all.filter { !isInstrumentalMarker($0) }
+        return sung.isEmpty ? all : sung
     }
 
     private func clearForNewSong() {
@@ -538,12 +564,11 @@ struct LyricsView: View {
         LyricsState.shared.providerName = nil
     }
 
-    /// Shows fetched lyrics. Instrumental markers become gaps, unless the song has nothing else.
+    /// Shows fetched lyrics. Instrumental markers become gaps.
     private func show(_ result: [LyricLine]) async {
         LyricsState.shared.hasWordTiming = result.contains { $0.words != nil }
         guard !result.isEmpty else { return }
-        let withoutMarkers = result.filter { !Self.isInstrumentalMarker($0) }
-        lines = withoutMarkers.isEmpty ? result : withoutMarkers
+        lines = Self.sungLines(in: result)
         instrumentalGaps = detectGaps(in: result)
         updateActiveLine()
         await rebuildRomanization()

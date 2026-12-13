@@ -3,9 +3,11 @@
 //  Trop
 //
 
+import AVFoundation
 import CoreML
 import ffmpegkit
 import Foundation
+import NaturalLanguage
 import WhisperKit
 
 /// Available on-device CoreML WhisperKit models.
@@ -34,9 +36,8 @@ enum WhisperAIModel: String, CaseIterable, Identifiable {
     }
 }
 
-/// On-device AI lyrics engine powered by WhisperKit + FFmpegKit vocal isolation.
-/// - Strips heavy bass/drums via FFmpegKit bandpass + dynamic vocal normalization.
-/// - Biases Whisper decoding with official lyrics `promptTokens` when available.
+/// On-device AI lyrics engine powered by WhisperKit.
+/// - Listens in 20-second pieces, starting with the one playing, so words come in seconds (`LyricWindows`).
 /// - Aligns official line-synced lyrics to exact word-by-word timestamps via `HybridWordAligner`.
 /// - Falls back to direct AI transcription when no online lyrics exist (e.g. YouTube videos).
 actor WhisperLyricsEngine {
@@ -45,7 +46,15 @@ actor WhisperLyricsEngine {
     private var pipeline: WhisperKit?
     private var loadedModelName: String?
     private var loadingTask: Task<WhisperKit, Error>?
-    private var activeJobs: [String: Task<[LyricLine], Error>] = [:]
+    private var jobs: [String: Task<[LyricLine], Error>] = [:]
+    /// The songs in `jobs`, oldest first.
+    private var order: [String] = []
+    /// Songs to finish even when they aren't playing: downloads.
+    private var kept: Set<String> = []
+    /// A piece is being listened to.
+    private var isListening = false
+    private var heardSoFar: [String: [LyricLine]] = [:]
+    private var firstLineWaiters: [String: [CheckedContinuation<[LyricLine], Error>]] = [:]
 
     private struct CachedWord: Codable {
         let text: String
@@ -106,119 +115,186 @@ actor WhisperLyricsEngine {
         try? FileManager.default.removeItem(at: cacheFile(for: videoId))
     }
 
-    /// Runs vocal-filtered WhisperKit biased with `officialLines` prompt and aligns
-    /// exact audio word timestamps onto `officialLines`.
-    func align(officialLines: [LyricLine], videoId: String) async throws -> [LyricLine] {
-        let jobKey = "align:\(videoId)"
-        if let running = activeJobs[jobKey] {
-            return try await running.value
-        }
+    // MARK: - Listening
 
+    /// Times `officialLines` word by word from the audio, then saves them.
+    /// `keep`: finish even when the song isn't playing or about to play.
+    func align(officialLines: [LyricLine], videoId: String, keep: Bool = false) async throws -> [LyricLine] {
+        try await job(videoId, officialLines: officialLines, keep: keep).value
+    }
+
+    /// Writes the whole song's lyrics from the audio, when no online provider has them.
+    func transcribe(videoId: String, keep: Bool = false) async throws -> [LyricLine] {
+        if let cached = cachedLyrics(for: videoId) { return cached }
+        return try await job(videoId, officialLines: nil, keep: keep).value
+    }
+
+    /// Like `transcribe`, but returns as soon as the first words are heard.
+    /// The rest reaches `LyricsService` piece by piece.
+    func firstLines(videoId: String) async throws -> [LyricLine] {
+        if let cached = cachedLyrics(for: videoId) { return cached }
+        _ = job(videoId, officialLines: nil, keep: false)
+        if let heard = heardSoFar[videoId] { return heard }
+        return try await withCheckedThrowingContinuation { firstLineWaiters[videoId, default: []].append($0) }
+    }
+
+    /// Returns once the job has ended, so a new one can start.
+    func cancel(videoId: String) async {
+        guard let running = jobs[videoId] else { return }
+        running.cancel()
+        _ = await running.result
+    }
+
+    /// One job per song, shared by everyone who asks for it.
+    private func job(_ videoId: String, officialLines: [LyricLine]?, keep: Bool) -> Task<[LyricLine], Error> {
+        if keep { kept.insert(videoId) }
+        if let running = jobs[videoId] { return running }
         let task = Task<[LyricLine], Error> {
-            let whisperWords = try await extractWordTimings(videoId: videoId)
-            let aligned = HybridWordAligner.align(officialLines: officialLines, whisperWords: whisperWords)
-            saveCachedLyrics(aligned, for: videoId)
-            return aligned
-        }
-        return try await track(jobKey: jobKey, task: task)
-    }
-
-    /// Direct WhisperKit transcription fallback when no online provider has lyrics.
-    func transcribe(videoId: String) async throws -> [LyricLine] {
-        if let cached = cachedLyrics(for: videoId) {
-            return cached
-        }
-        let jobKey = "transcribe:\(videoId)"
-        if let running = activeJobs[jobKey] {
-            return try await running.value
-        }
-
-        let task = Task<[LyricLine], Error> {
-            let results = try await runWhisper(videoId: videoId)
-            let lines = Self.convert(results: results)
-            guard !lines.isEmpty else { throw LyricsError.notFound }
-            saveCachedLyrics(lines, for: videoId)
-            return lines
-        }
-        return try await track(jobKey: jobKey, task: task)
-    }
-
-    private func track(jobKey: String, task: Task<[LyricLine], Error>) async throws -> [LyricLine] {
-        activeJobs[jobKey] = task
-        do {
-            let lines = try await task.value
-            activeJobs.removeValue(forKey: jobKey)
-            await MainActor.run { LyricsState.shared.aiStatus = nil }
-            return lines
-        } catch {
-            activeJobs.removeValue(forKey: jobKey)
-            await MainActor.run { LyricsState.shared.aiStatus = nil }
-            throw error
-        }
-    }
-
-    private func extractWordTimings(videoId: String) async throws -> [LyricWord] {
-        let results = try await runWhisper(videoId: videoId)
-        var words: [LyricWord] = []
-        for result in results {
-            for segment in result.segments {
-                for word in segment.words ?? [] {
-                    let cleaned = Self.clean(word.word)
-                    guard !cleaned.isEmpty else { continue }
-                    words.append(LyricWord(
-                        text: cleaned,
-                        startTime: TimeInterval(word.start),
-                        endTime: TimeInterval(word.end)
-                    ))
-                }
+            do {
+                let lines = try await listen(to: videoId, officialLines: officialLines)
+                end(videoId, .success(lines))
+                return lines
+            } catch {
+                // Half-timed lyrics must not look finished when the song is opened again.
+                await LyricsService.shared.aiStopped(videoId)
+                end(videoId, .failure(error))
+                throw error
             }
         }
-        return words
+        jobs[videoId] = task
+        order.append(videoId)
+        return task
     }
 
-    private func runWhisper(videoId: String) async throws -> [TranscriptionResult] {
-        let kit = try await loadPipeline()
-        let (rawAudioURL, isTempRaw) = try await resolveAudioFile(videoId: videoId)
-        defer {
-            if isTempRaw { try? FileManager.default.removeItem(at: rawAudioURL) }
+    private func end(_ videoId: String, _ result: Result<[LyricLine], Error>) {
+        jobs[videoId] = nil
+        order.removeAll { $0 == videoId }
+        kept.remove(videoId)
+        heardSoFar[videoId] = nil
+        firstLineWaiters.removeValue(forKey: videoId)?.forEach { $0.resume(with: result) }
+    }
+
+    private func listen(to videoId: String, officialLines: [LyricLine]?) async throws -> [LyricLine] {
+        if let officialLines, !officialLines.contains(where: { $0.startTime != nil }) { return officialLines }
+        async let loading = loadPipeline()
+        var audio = try await findAudio(for: videoId)
+        defer { if audio.isTemporary { try? FileManager.default.removeItem(atPath: audio.source) } }
+        let kit = try await loading
+        var language = officialLines.flatMap { Self.language(of: $0) }
+        var left = LyricWindows.needed(for: officialLines, duration: audio.duration)
+        var heard: [Int: [LyricLine]] = [:]
+        var lines = officialLines ?? []
+
+        while !left.isEmpty {
+            try await waitForTurn(videoId)
+            defer { isListening = false }
+            // Read again for each piece: a seek changes which one comes next.
+            let position = await MainActor.run { NowPlaying.shared.videoId == videoId ? NowPlaying.shared.currentTime : 0 }
+            guard let window = LyricWindows.next(in: left, at: position) else { break }
+            left.remove(window)
+
+            var piece = await extract(window, from: audio)
+            if piece == nil, audio.isRemote {
+                // The stream can't be read in pieces: get the whole file.
+                audio = try await downloadAudio(of: videoId)
+                piece = await extract(window, from: audio)
+            }
+            guard let piece else { continue }
+            defer { try? FileManager.default.removeItem(at: piece) }
+            let results = try await kit.transcribe(audioPath: piece.path, decodeOptions: Self.options(language: language))
+            try Task.checkCancellation()
+            let found = Self.lines(in: results, window: window)
+            guard !found.isEmpty else { continue }
+            heard[window] = found
+            language = language ?? results.first?.language
+
+            let soFar = heard.keys.sorted().flatMap { heard[$0] ?? [] }
+            lines = officialLines.map {
+                HybridWordAligner.align(officialLines: $0, whisperWords: soFar.flatMap { $0.words ?? [] })
+            } ?? soFar
+            heardSoFar[videoId] = lines
+            firstLineWaiters.removeValue(forKey: videoId)?.forEach { $0.resume(returning: lines) }
+            await LyricsService.shared.aiHeard(lines, videoId: videoId, areOfficial: officialLines != nil)
         }
 
-        await MainActor.run { LyricsState.shared.aiStatus = "Préparation audio 16 kHz…" }
-        let vocalURL = await extractClean16kWAV(from: rawAudioURL)
-        defer {
-            if let vocalURL { try? FileManager.default.removeItem(at: vocalURL) }
+        guard !lines.isEmpty else { throw LyricsError.notFound }
+        // Lines the AI heard nothing for keep their estimated words.
+        lines = HybridWordAligner.align(officialLines: lines, whisperWords: [])
+        saveCachedLyrics(lines, for: videoId)
+        return lines
+    }
+
+    /// One piece at a time for the whole app: the playing song first, then the next ones, then the oldest job.
+    /// Throws for a song that was skipped and isn't to be kept.
+    private func waitForTurn(_ videoId: String) async throws {
+        while true {
+            try Task.checkCancellation()
+            let wanted = await MainActor.run {
+                [NowPlaying.shared.videoId].compactMap { $0 } + NowPlaying.shared.upcomingSongs(prefixLimit: 3).map(\.videoId)
+            }
+            guard wanted.contains(videoId) || kept.contains(videoId) else { throw CancellationError() }
+            let next = wanted.first { jobs[$0] != nil } ?? order.first
+            if !isListening, next == videoId {
+                isListening = true
+                return
+            }
+            try await Task.sleep(for: .milliseconds(100))
         }
+    }
 
-        let inputPath = vocalURL?.path ?? rawAudioURL.path
-
-        await MainActor.run { LyricsState.shared.aiStatus = "Synchronisation IA mot par mot…" }
-        // Clean raw 16 kHz audio + parallel chunk decoding (3-4x faster on Apple Neural Engine).
-        let options = DecodingOptions(
+    private static func options(language: String?) -> DecodingOptions {
+        DecodingOptions(
             task: .transcribe,
+            language: language,
             temperature: 0.2,
             temperatureIncrementOnFallback: 0.2,
             temperatureFallbackCount: 1,
             usePrefillPrompt: true,
-            detectLanguage: true,
+            detectLanguage: language == nil,
             skipSpecialTokens: true,
             withoutTimestamps: false,
             wordTimestamps: true,
             suppressBlank: true,
             compressionRatioThreshold: 2,
-            noSpeechThreshold: 0.7,
-            concurrentWorkerCount: 4,
-            chunkingStrategy: .vad
+            noSpeechThreshold: 0.7
         )
-        return try await kit.transcribe(audioPath: inputPath, decodeOptions: options)
     }
 
-    /// Converts audio cleanly to 16 kHz mono WAV without aggressive EQ (proven +13 pts on autotune rap).
-    private func extractClean16kWAV(from source: URL) async -> URL? {
+    /// The official lyrics' language, so the AI doesn't spend time on it for each piece.
+    private static func language(of lines: [LyricLine]) -> String? {
+        guard let found = NLLanguageRecognizer.dominantLanguage(for: lines.map(\.text).joined(separator: "\n")) else { return nil }
+        // Apple says "nb" for Norwegian and "zh-Hans" for Chinese, Whisper "no" and "zh".
+        let code = found == .norwegian ? "no" : String(found.rawValue.prefix(2))
+        return Constants.languageCodes.contains(code) ? code : nil
+    }
+
+    // MARK: - Audio
+
+    private struct Audio {
+        /// A file path, or the stream's address.
+        let source: String
+        var isRemote = false
+        var isTemporary = false
+        let duration: TimeInterval
+    }
+
+    /// Seconds heard before and after a piece, so words at its edges are whole.
+    private static let margin: TimeInterval = 2
+
+    /// The piece as clean 16 kHz mono WAV, without aggressive EQ (proven +13 pts on autotune rap).
+    /// Reads only that part of a stream.
+    private func extract(_ window: Int, from audio: Audio) async -> URL? {
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("whisper-raw16k-\(UUID().uuidString).wav")
-        let args = [
-            "-y", "-v", "error",
-            "-i", source.path,
+        var args = ["-y", "-v", "error"]
+        if audio.isRemote {
+            guard let caPath = Bundle.main.path(forResource: "cacert", ofType: "pem") else { return nil }
+            args += ["-rw_timeout", "10000000", "-cafile", caPath, "-headers", "User-Agent: Mozilla/5.0\r\n"]
+        }
+        args += [
+            "-ss", "\(Self.audioStart(of: window))",
+            "-t", "\(LyricWindows.length + 2 * Self.margin)",
+            "-i", audio.source,
             "-vn",
             "-ar", "16000",
             "-ac", "1",
@@ -229,11 +305,17 @@ actor WhisperLyricsEngine {
                 continuation.resume(returning: ReturnCode.isSuccess(session?.getReturnCode()))
             }
         }
-        guard ok, FileManager.default.fileExists(atPath: outURL.path) else {
+        // Half a second at least: past the end of the song the file has only its header.
+        let size = (try? outURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard ok, size > 16_000 else {
             try? FileManager.default.removeItem(at: outURL)
             return nil
         }
         return outURL
+    }
+
+    private static func audioStart(of window: Int) -> TimeInterval {
+        max(0, Double(window) * LyricWindows.length - margin)
     }
 
     private func loadPipeline() async throws -> WhisperKit {
@@ -243,10 +325,10 @@ actor WhisperLyricsEngine {
 
         pipeline = nil
         loadedModelName = targetModel
-        await MainActor.run { LyricsState.shared.aiStatus = "Chargement modèle IA (\(WhisperAIModel.selected.displayName))…" }
         let task = Task<WhisperKit, Error> {
             let compute = ModelComputeOptions(
-                melCompute: .cpuAndGPU,
+                // Not the GPU: iOS refuses it while the app is in the background.
+                melCompute: .cpuOnly,
                 audioEncoderCompute: .cpuAndNeuralEngine,
                 textDecoderCompute: .cpuAndNeuralEngine
             )
@@ -273,12 +355,25 @@ actor WhisperLyricsEngine {
         }
     }
 
-    private func resolveAudioFile(videoId: String) async throws -> (URL, Bool) {
-        if let local = await DownloadManager.shared.localURL(for: videoId),
-           FileManager.default.fileExists(atPath: local.path) {
-            return (local, false)
+    private func findAudio(for videoId: String) async throws -> Audio {
+        if let local = await DownloadManager.shared.localURL(for: videoId) {
+            return Audio(source: local.path, duration: try await Self.duration(of: local))
         }
+        let listed = await MainActor.run {
+            let np = NowPlaying.shared
+            let length = np.queueSongs.first { $0.videoId == videoId }.map { TimeInterval($0.duration) } ?? 0
+            return length > 0 || np.videoId != videoId ? length : np.duration
+        }
+        guard listed > 0 else { return try await downloadAudio(of: videoId) }
+        let resolved = try await PlaybackManager.shared.resolve(videoId: videoId, forDownload: true)
+        return Audio(source: resolved.streamUrl, isRemote: true, duration: listed)
+    }
 
+    private static func duration(of file: URL) async throws -> TimeInterval {
+        try await AVURLAsset(url: file).load(.duration).seconds
+    }
+
+    private func downloadAudio(of videoId: String) async throws -> Audio {
         let resolved = try await PlaybackManager.shared.resolve(videoId: videoId, forDownload: true)
         guard let streamURL = URL(string: resolved.streamUrl) else {
             throw LyricsError.notFound
@@ -289,31 +384,36 @@ actor WhisperLyricsEngine {
             .appendingPathComponent("whisper-\(videoId)-\(UUID().uuidString).\(ext)")
         try? FileManager.default.removeItem(at: dest)
         try FileManager.default.moveItem(at: tempURL, to: dest)
-        return (dest, true)
+        do {
+            // AVFoundation can't open WebM; then the listed length is all there is.
+            let listed = await MainActor.run { NowPlaying.shared.videoId == videoId ? NowPlaying.shared.duration : 0 }
+            let length = listed > 0 ? listed : try await Self.duration(of: dest)
+            return Audio(source: dest.path, isTemporary: true, duration: length)
+        } catch {
+            try? FileManager.default.removeItem(at: dest)
+            throw error
+        }
     }
 
-    private static func convert(results: [TranscriptionResult]) -> [LyricLine] {
-        var output: [LyricLine] = []
-        for result in results {
-            for segment in result.segments {
-                let rawText = clean(segment.text)
-                guard !rawText.isEmpty else { continue }
-                let timedWords: [LyricWord]? = segment.words?.compactMap { word in
-                    let cleaned = clean(word.word)
-                    guard !cleaned.isEmpty else { return nil }
-                    let leadingSpace = word.word.hasPrefix(" ") ? " " : ""
-                    return LyricWord(
-                        text: leadingSpace + cleaned,
-                        startTime: TimeInterval(word.start),
-                        endTime: TimeInterval(word.end)
-                    )
-                }
-                let words = (timedWords?.isEmpty == false) ? timedWords : nil
-                let lineStart = words?.first?.startTime ?? TimeInterval(segment.start)
-                output.append(LyricLine(text: rawText, startTime: lineStart, words: words))
+    /// The words heard in a piece, in song time. Those in its margins belong to the pieces around it.
+    private static func lines(in results: [TranscriptionResult], window: Int) -> [LyricLine] {
+        let offset = audioStart(of: window)
+        let start = Double(window) * LyricWindows.length
+        return results.flatMap(\.segments).compactMap { segment in
+            let words: [LyricWord] = (segment.words ?? []).compactMap { word in
+                let cleaned = clean(word.word)
+                let wordStart = offset + TimeInterval(word.start)
+                guard !cleaned.isEmpty, wordStart >= start, wordStart < start + LyricWindows.length else { return nil }
+                return LyricWord(
+                    text: (word.word.hasPrefix(" ") ? " " : "") + cleaned,
+                    startTime: wordStart,
+                    endTime: offset + TimeInterval(word.end)
+                )
             }
+            guard let first = words.first else { return nil }
+            let text = words.map(\.text).joined().trimmingCharacters(in: .whitespaces)
+            return LyricLine(text: text, startTime: first.startTime, words: words)
         }
-        return output
     }
 
     private static func clean(_ text: String) -> String {

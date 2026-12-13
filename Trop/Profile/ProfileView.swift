@@ -49,14 +49,19 @@ struct ProfileView: View {
 
             if account.isLoggedIn { signedInSections }
 
-            AppUpdateSection()
+            Section("App") {
+                let info = Bundle.main.infoDictionary
+                let version = info?["CFBundleShortVersionString"] as? String ?? "0"
+                let build = info?["CFBundleVersion"] as? String ?? "0"
+                LabeledContent("Version", value: "\(version) (\(build))")
+            }
         }
         .listSectionSpacing(.compact)
         .navigationTitle("Profile")
         .navigationBarTitleDisplayMode(.inline)
         .miniPlayerTracksScroll()
         .loginSheet()
-        .onReceive(DownloadManager.shared.$downloads.map(DownloadManager.hasActive).removeDuplicates()) {
+        .onReceive(DownloadManager.shared.$downloads.map { DownloadManager.shared.hasActive($0) }.removeDuplicates()) {
             isDownloading = $0
         }
         .confirmationDialog("Sign out of this account?", isPresented: $confirmsSignOut, titleVisibility: .visible) {

@@ -36,7 +36,10 @@ enum HybridWordAligner {
                 lineStart: lineStart,
                 lineEnd: fallbackEnd
             )
-            return LyricLine(text: line.text, startTime: line.startTime, words: aligned)
+            // The same line, so its place on screen doesn't change.
+            var timed = line
+            timed.words = aligned
+            return timed
         }
     }
 

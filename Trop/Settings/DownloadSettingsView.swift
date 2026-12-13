@@ -41,11 +41,15 @@ struct DownloadSettingsView: View {
                 SettingsToggleRow("Wi-Fi Only", icon: "wifi", isOn: $settings.wifiOnlyDownloads)
                 SettingsToggleRow("Auto-Download on Like", icon: "heart.fill", isOn: $settings.autoDownloadOnLike)
                 SettingsToggleRow("Auto-Download New Episodes", icon: "antenna.radiowaves.left.and.right", isOn: $settings.autoDownloadNewEpisodes)
+                SettingsToggleRow("Auto-Download Recommended", icon: "sparkles", isOn: $settings.autoDownloadRecommended)
             } header: {
                 Text("Preferences")
             } footer: {
-                Text("Auto-download saves liked songs for offline playback. Wi-Fi Only blocks downloads on cellular data.")
+                Text("Auto-download saves liked songs for offline playback. Wi-Fi Only blocks downloads on cellular data. Recommended keeps up to \(SmartDownloads.limit) songs based on your likes and plays, on Wi-Fi only.")
             }
+        }
+        .onChange(of: settings.autoDownloadRecommended) { _, isOn in
+            if isOn { SmartDownloads.shared.refill() }
         }
         .navigationTitle("Download Settings")
         .navigationBarTitleDisplayMode(.inline)

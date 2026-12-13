@@ -493,6 +493,11 @@ final class SettingsStore {
         didSet { Self.defaults.set(autoDownloadNewEpisodes, forKey: Keys.autoDownloadNewEpisodes) }
     }
 
+    /// Stays on this phone: it fills its storage.
+    var autoDownloadRecommended: Bool {
+        didSet { Self.defaults.set(autoDownloadRecommended, forKey: Keys.autoDownloadRecommended) }
+    }
+
     // MARK: - Sync
 
     var syncArtists: Bool {
@@ -565,6 +570,7 @@ final class SettingsStore {
         static let wifiOnlyDownloads = "settings.wifiOnlyDownloads"
         static let autoDownloadOnLike = "settings.autoDownloadOnLike"
         static let autoDownloadNewEpisodes = "settings.autoDownloadNewEpisodes"
+        static let autoDownloadRecommended = "settings.autoDownloadRecommended"
         static let syncArtists = "settings.syncArtists"
         static let syncPlaylists = "settings.syncPlaylists"
         static let syncAlbums = "settings.syncAlbums"
@@ -626,6 +632,7 @@ final class SettingsStore {
         disabledLyricsProviders = Set(saved?.stringArray(forKey: Keys.disabledLyricsProviders) ?? [])
         (trackSearchHistory, trackPlayHistory, timeBender, isIncognito) = Self.loadPrivacy(saved)
         (downloadQuality, wifiOnlyDownloads, autoDownloadOnLike, autoDownloadNewEpisodes) = Self.loadDownloads(saved)
+        autoDownloadRecommended = Self.load(saved, Keys.autoDownloadRecommended, default: true)
         (syncArtists, syncPlaylists, syncAlbums, syncPodcasts, syncSongs) = Self.loadSync(saved)
     }
 
