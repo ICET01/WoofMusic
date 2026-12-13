@@ -3,6 +3,7 @@
 //  Trop
 //
 
+import CoreML
 import ffmpegkit
 import Foundation
 import WhisperKit
