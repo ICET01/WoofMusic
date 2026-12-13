@@ -16,6 +16,9 @@ final class LyricsState {
     var availableVideoIds: Set<String> = []
     var providerName: String?
     var refreshToken: Int = 0
+    /// The song whose lyrics the AI is writing right now: the panel keeps a
+    /// skeleton under the lines it has, because more are coming.
+    var listeningVideoId: String?
     /// The lyrics on screen have word-level timing, so karaoke can run.
     var hasWordTiming = false
     /// Bumped on each karaoke start or stop; the player's play button greets it.
@@ -96,6 +99,8 @@ actor LyricsService {
     /// back to local WhisperKit transcription when no online lyrics exist.
     private func fetchFresh(videoId: String) async throws -> [LyricLine] {
         let flight = Task<FetchResult?, Error> {
+            // Loads while the providers answer, so a song without lyrics online doesn't wait for the model.
+            await WhisperLyricsEngine.shared.warmUp()
             if let query = await resolveQuery(videoId: videoId) {
                 if let (lines, providerName) = try? await LyricsManager.shared.fetchLyricsReturningProvider(query: query),
                    !lines.isEmpty {
@@ -108,9 +113,10 @@ actor LyricsService {
                     return FetchResult(lines: lines, providerName: providerName, query: cleaned)
                 }
             }
-            // Only the first words: the rest comes through `aiHeard`.
-            let aiLines = try await WhisperLyricsEngine.shared.firstLines(videoId: videoId)
-            return FetchResult(lines: aiLines, providerName: "Whisper IA", query: nil)
+            // No waiting for the AI: the words come in through `aiHeard`, piece by piece.
+            let heard = await WhisperLyricsEngine.shared.start(videoId: videoId)
+            await MainActor.run { LyricsState.shared.listeningVideoId = videoId }
+            return FetchResult(lines: heard, providerName: "Whisper IA", query: nil)
         }
         inFlight[videoId] = flight
         let fetched: FetchResult?
@@ -124,16 +130,19 @@ actor LyricsService {
             throw error
         }
         inFlight.removeValue(forKey: videoId)
-        guard let result = fetched, !result.lines.isEmpty else {
+        guard let result = fetched else {
             await updateAvailability(videoId: videoId, available: false)
             throw LyricsError.notFound
         }
         if result.query == nil {
-            // From the AI, which saves them itself once it has heard the whole song.
+            // The AI is writing them: what it has heard so far, which `aiHeard` adds to.
             let lines = cache[videoId] ?? result.lines
             cache[videoId] = lines
             await updateAvailability(videoId: videoId, available: true, providerName: result.providerName)
             return lines
+        } else if result.lines.isEmpty {
+            await updateAvailability(videoId: videoId, available: false)
+            throw LyricsError.notFound
         } else if result.lines.contains(where: { $0.words != nil }) {
             cache[videoId] = result.lines
             await WhisperLyricsEngine.shared.saveCachedLyrics(result.lines, for: videoId)
@@ -241,13 +250,22 @@ actor LyricsService {
         guard customEntry(for: videoId) == nil else { return }
         if areOfficial, let shown = cache[videoId], shown.map(\.text) != lines.map(\.text) { return }
         cache[videoId] = lines
+        if !areOfficial { await updateAvailability(videoId: videoId, available: true, providerName: "Whisper IA") }
         await MainActor.run {
             if NowPlaying.shared.videoId == videoId { LyricsState.shared.refreshToken += 1 }
         }
     }
 
-    /// The AI stopped before the end: the song's next opening starts it again.
-    func aiStopped(_ videoId: String) { cache[videoId] = nil }
+    /// The AI is done with this song, or stopped. Lyrics it left half-written are
+    /// dropped, so opening the song again starts it over.
+    func aiEnded(_ videoId: String, wroteLyrics: Bool) async {
+        if !wroteLyrics, cache[videoId]?.contains(where: { $0.words != nil }) == true { cache[videoId] = nil }
+        await MainActor.run {
+            guard LyricsState.shared.listeningVideoId == videoId else { return }
+            LyricsState.shared.listeningVideoId = nil
+            if NowPlaying.shared.videoId == videoId { LyricsState.shared.refreshToken += 1 }
+        }
+    }
 
     /// The quick part: saves the best official lyrics. False when there is nothing left for the AI.
     private func saveOfficialLyrics(for song: SongItem) async -> Bool {

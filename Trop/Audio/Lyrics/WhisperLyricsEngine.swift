@@ -54,7 +54,6 @@ actor WhisperLyricsEngine {
     /// A piece is being listened to.
     private var isListening = false
     private var heardSoFar: [String: [LyricLine]] = [:]
-    private var firstLineWaiters: [String: [CheckedContinuation<[LyricLine], Error>]] = [:]
 
     private struct CachedWord: Codable {
         let text: String
@@ -129,13 +128,18 @@ actor WhisperLyricsEngine {
         return try await job(videoId, officialLines: nil, keep: keep).value
     }
 
-    /// Like `transcribe`, but returns as soon as the first words are heard.
-    /// The rest reaches `LyricsService` piece by piece.
-    func firstLines(videoId: String) async throws -> [LyricLine] {
+    /// Starts writing the song's lyrics without waiting: each piece reaches
+    /// `LyricsService` as it is heard. Returns what has been heard so far.
+    func start(videoId: String) -> [LyricLine] {
         if let cached = cachedLyrics(for: videoId) { return cached }
         _ = job(videoId, officialLines: nil, keep: false)
-        if let heard = heardSoFar[videoId] { return heard }
-        return try await withCheckedThrowingContinuation { firstLineWaiters[videoId, default: []].append($0) }
+        return heardSoFar[videoId] ?? []
+    }
+
+    /// Loads the AI model in the background, so a song that needs it doesn't wait for it.
+    func warmUp() {
+        guard pipeline == nil, loadingTask == nil else { return }
+        Task(priority: .utility) { _ = try? await loadPipeline() }
     }
 
     /// Returns once the job has ended, so a new one can start.
@@ -155,8 +159,6 @@ actor WhisperLyricsEngine {
                 end(videoId, .success(lines))
                 return lines
             } catch {
-                // Half-timed lyrics must not look finished when the song is opened again.
-                await LyricsService.shared.aiStopped(videoId)
                 end(videoId, .failure(error))
                 throw error
             }
@@ -171,7 +173,9 @@ actor WhisperLyricsEngine {
         order.removeAll { $0 == videoId }
         kept.remove(videoId)
         heardSoFar[videoId] = nil
-        firstLineWaiters.removeValue(forKey: videoId)?.forEach { $0.resume(with: result) }
+        // Lyrics left half-written must not look finished when the song is opened again.
+        let written = (try? result.get())?.isEmpty == false
+        Task { await LyricsService.shared.aiEnded(videoId, wroteLyrics: written) }
     }
 
     private func listen(to videoId: String, officialLines: [LyricLine]?) async throws -> [LyricLine] {
@@ -213,7 +217,6 @@ actor WhisperLyricsEngine {
                 HybridWordAligner.align(officialLines: $0, whisperWords: soFar.flatMap { $0.words ?? [] })
             } ?? soFar
             heardSoFar[videoId] = lines
-            firstLineWaiters.removeValue(forKey: videoId)?.forEach { $0.resume(returning: lines) }
             await LyricsService.shared.aiHeard(lines, videoId: videoId, areOfficial: officialLines != nil)
         }
 
@@ -336,7 +339,8 @@ actor WhisperLyricsEngine {
                 model: targetModel,
                 computeOptions: compute,
                 verbose: false,
-                prewarm: false,
+                // Runs the models once on load, so the first piece isn't the slow one.
+                prewarm: true,
                 load: true,
                 download: true
             )

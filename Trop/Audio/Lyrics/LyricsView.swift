@@ -141,11 +141,15 @@ struct LyricsView: View {
 
     // MARK: - Lyrics Body
 
+    /// The AI is writing this song's lyrics: more lines are on their way.
+    private var isListening: Bool { LyricsState.shared.listeningVideoId == np.videoId }
+
     private var lyricsBody: some View {
         Group {
-            if isLoading {
-                LyricsSlimLoadingBar()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if isLoading || (lines.isEmpty && isListening) {
+                LyricsSkeleton(rows: 6)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 28)
             } else if lines.isEmpty {
                 ContentUnavailableView("No Lyrics", systemImage: "text.alignleft",
                                        description: Text("Lyrics are unavailable for this song."))
@@ -206,6 +210,12 @@ struct LyricsView: View {
             ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
                 lyricsLineRow(index: index, line: line, fontSize: size)
                     .id(line.id)
+            }
+
+            if isListening {
+                // The AI is still writing: the next lines are coming.
+                LyricsSkeleton(rows: 2, fontSize: size)
+                    .padding(.horizontal, 28)
             }
 
             if !isKaraoke, let provider = LyricsState.shared.providerName {
@@ -694,40 +704,62 @@ private struct InstrumentalGapRing: View {
     }
 }
 
-// MARK: - Slim Lyrics Loading Bar
+// MARK: - Lyrics Skeleton
 
-private struct LyricsSlimLoadingBar: View {
+/// Lines in the making: bars the size of lyrics, lit by a sweep that runs
+/// along them. Shown while the lyrics load and under those the AI has
+/// written, where the next ones will appear.
+struct LyricsSkeleton: View {
+    var rows: Int = 6
+    var fontSize: Double = LyricsView.compactLineFontSize
+    /// Each row is a bit shorter or longer than the last, like sung lines.
+    private static let widths: [Double] = [0.82, 0.64, 0.91, 0.55, 0.76, 0.69]
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sweep = false
 
     var body: some View {
-        VStack(spacing: 12) {
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
+        VStack(alignment: .leading, spacing: 22) {
+            ForEach(0..<max(rows, 1), id: \.self) { row in
+                GeometryReader { geo in
                     Capsule()
-                        .fill(Color.white.opacity(0.18))
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [.white.opacity(0.35), .white, .white.opacity(0.35)],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(width: geo.size.width * 0.42)
-                        .offset(x: sweep ? geo.size.width * 0.58 : 0)
+                        .fill(Color.white.opacity(0.16))
+                        .frame(width: geo.size.width * Self.widths[row % Self.widths.count])
+                        .overlay(alignment: .leading) { sheen(width: geo.size.width, row: row) }
+                        .clipShape(Capsule())
                 }
+                .frame(height: fontSize * 0.86)
             }
-            .frame(width: 150, height: 4)
-            .clipShape(Capsule())
-            .onAppear {
-                withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
-                    sweep = true
-                }
-            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 28)
+        .accessibilityLabel("Lyrics loading")
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 1.3).repeatForever(autoreverses: false)) { sweep = true }
+        }
+    }
 
-            Text("Chargement des lyrics")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.white.opacity(0.78))
+    @ViewBuilder
+    private func sheen(width: CGFloat, row: Int) -> some View {
+        if reduceMotion {
+            EmptyView()
+        } else {
+            Capsule()
+                .fill(
+                    LinearGradient(
+                        colors: [.white.opacity(0), .white.opacity(0.3), .white.opacity(0)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .frame(width: width * 0.4)
+                .offset(x: sweep ? width : -width * 0.4)
+                // Each row lags behind the one above, so the light runs down the page.
+                .animation(
+                    .easeInOut(duration: 1.3).repeatForever(autoreverses: false).delay(Double(row) * 0.12),
+                    value: sweep
+                )
         }
     }
 }

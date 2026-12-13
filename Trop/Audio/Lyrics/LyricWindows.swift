@@ -5,9 +5,12 @@
 
 import Foundation
 
-/// The song cut in 20-second pieces, so the AI starts with the one about to play.
+/// The song cut in short pieces, so the AI starts with the one about to play
+/// and its words show a few seconds later, piece by piece.
 enum LyricWindows {
-    static let length: TimeInterval = 20
+    /// Short enough that a piece is heard in about a second, long enough that
+    /// the AI stays well ahead of the song.
+    static let length: TimeInterval = 12
     /// About what one piece takes: one that ends sooner would come too late.
     private static let lead: TimeInterval = 3
 
