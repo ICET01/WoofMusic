@@ -247,8 +247,7 @@ actor WhisperLyricsEngine {
             let compute = ModelComputeOptions(
                 melCompute: .cpuAndGPU,
                 audioEncoderCompute: .cpuAndNeuralEngine,
-                textDecoderCompute: .cpuAndNeuralEngine,
-                prefillCompute: .cpuOnly
+                textDecoderCompute: .cpuAndNeuralEngine
             )
             let config = WhisperKitConfig(
                 model: targetModel,
