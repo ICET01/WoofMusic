@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 /// The playlist header's "⋯" button: a native pull-down menu. Edit opens
 /// the Edit Playlist sheet (cover, name and sync) after the menu closes.
@@ -20,6 +21,7 @@ struct PlaylistActionsMenu<MenuLabel: View>: View {
 
     @Environment(\.dismiss) private var dismissScreen
     @State private var showEdit = false
+    @State private var showAddToPlaylist = false
     @State private var showRemoveDownloads = false
     @State private var showDelete = false
 
@@ -36,12 +38,31 @@ struct PlaylistActionsMenu<MenuLabel: View>: View {
                     ShareLink(item: url) {
                         Label("Share", systemImage: "square.and.arrow.up")
                     }
+                } else if !shareLinksPayload.isEmpty {
+                    ShareLink(item: shareLinksPayload) {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                    }
                 }
             }
             .controlGroupStyle(.compactMenu)
 
             Section {
                 SongsMenuActions(songs: playlist.songs)
+                Button("Ajouter tout à une playlist", systemImage: "text.badge.plus") {
+                    showAddToPlaylist = true
+                }
+                if !shareLinksPayload.isEmpty {
+                    ShareLink(item: shareLinksPayload) {
+                        Label("Partager tous les liens", systemImage: "square.and.arrow.up")
+                    }
+                    Button("Copier tous les liens YouTube", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = shareLinksPayload
+                        Haptics.success()
+                    }
+                }
+                Button("Générer paroles IA (tous les sons)", systemImage: "waveform.and.magnifyingglass") {
+                    generateAllLyrics()
+                }
                 Button("Remove Downloads", systemImage: "trash", role: .destructive) {
                     showRemoveDownloads = true
                 }
@@ -65,6 +86,9 @@ struct PlaylistActionsMenu<MenuLabel: View>: View {
         .sheet(isPresented: $showEdit) {
             PlaylistEditSheet(playlist: playlist, onSaved: { onSync?() }, onUploaded: { dismissScreen() })
         }
+        .sheet(isPresented: $showAddToPlaylist) {
+            AddSongToPlaylistSheet(songs: playlist.songs)
+        }
         .destructiveConfirm(
             "Remove Downloads?",
             isPresented: $showRemoveDownloads,
@@ -84,6 +108,28 @@ struct PlaylistActionsMenu<MenuLabel: View>: View {
     }
 
     // MARK: - Actions
+
+    private var shareLinksPayload: String {
+        let ids = playlist.songs.map(\.videoId).filter { !$0.isEmpty && !$0.hasPrefix("local:") }
+        guard !ids.isEmpty else { return "" }
+        var lines: [String] = []
+        for start in stride(from: 0, to: ids.count, by: 50) {
+            let chunk = ids[start..<min(start + 50, ids.count)].joined(separator: ",")
+            lines.append("https://www.youtube.com/watch_videos?video_ids=\(chunk)")
+        }
+        lines.append("")
+        lines.append(contentsOf: ids.map { "https://music.youtube.com/watch?v=\($0)" })
+        return lines.joined(separator: "\n")
+    }
+
+    private func generateAllLyrics() {
+        let targets = playlist.songs
+        Task {
+            for song in targets {
+                await LyricsService.shared.prepareOfflineWordTimedLyrics(for: song)
+            }
+        }
+    }
 
     private func deleteAllDownloads() {
         let dm = DownloadManager.shared

@@ -13,6 +13,7 @@ struct DownloadsMoreSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var showClearConfirmation = false
+    @State private var showAddToPlaylist = false
     @State private var copiedFeedback = false
     @State private var batchProgress: String?
 
@@ -26,6 +27,14 @@ struct DownloadsMoreSheet: View {
                 ) {
                     addToQueue()
                     dismiss()
+                }
+                Divider()
+                MenuRow(
+                    icon: "text.badge.plus",
+                    title: "Ajouter tout à une playlist",
+                    subtitle: "Envoie tous les téléchargements dans une playlist"
+                ) {
+                    showAddToPlaylist = true
                 }
                 Divider()
                 ShareLink(item: sharePayload) {
@@ -80,6 +89,9 @@ struct DownloadsMoreSheet: View {
                     showClearConfirmation = true
                 }
             }
+        }
+        .sheet(isPresented: $showAddToPlaylist) {
+            AddSongToPlaylistSheet(songs: songs)
         }
         .destructiveConfirm(
             "Remove All Downloads?",
