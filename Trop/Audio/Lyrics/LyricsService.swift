@@ -264,16 +264,29 @@ actor LyricsService {
         await MainActor.run { _ = LyricsState.shared.listeningIds.insert(videoId) }
     }
 
-    /// The AI is done with this song, or stopped. Lyrics it left half-written are
-    /// dropped, so opening the song again starts it over.
-    func aiEnded(_ videoId: String, wroteLyrics: Bool, hasNoLyrics: Bool) async {
+    /// The AI is done writing this song's lyrics, or stopped. Lyrics it left
+    /// half-written are dropped, so opening the song again starts it over.
+    func aiEnded(_ videoId: String, wroteLyrics: Bool, stopped: Bool) async {
         listening.remove(videoId)
-        if !wroteLyrics { cache[videoId] = nil }
-        if hasNoLyrics { await updateAvailability(videoId: videoId, available: false) }
+        if !wroteLyrics {
+            cache[videoId] = nil
+            if !stopped {
+                // It heard nothing at all: hold off, or the panel's own refresh
+                // would send it round again, song after song.
+                notFoundUntil[videoId] = Date().addingTimeInterval(Self.notFoundTTL)
+                await updateAvailability(videoId: videoId, available: false)
+            }
+        }
         await MainActor.run {
             LyricsState.shared.listeningIds.remove(videoId)
             if NowPlaying.shared.videoId == videoId { LyricsState.shared.refreshToken += 1 }
         }
+    }
+
+    /// Word timing failed on lyrics a provider gave: the half-timed copy goes, so the
+    /// next opening fetches the lines again and times them afresh. The lines stay available.
+    func aiTimingFailed(_ videoId: String) async {
+        if cache[videoId]?.contains(where: { $0.words != nil }) == true { cache[videoId] = nil }
     }
 
     /// The quick part: saves the best official lyrics. False when there is nothing left for the AI.

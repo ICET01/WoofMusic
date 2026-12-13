@@ -153,16 +153,19 @@ actor WhisperLyricsEngine {
     private func job(_ videoId: String, officialLines: [LyricLine]?, keep: Bool) -> Task<[LyricLine], Error> {
         if keep { kept.insert(videoId) }
         if let running = jobs[videoId] { return running }
+        // Only a job writing the lyrics itself shows a skeleton; timing official
+        // lines leaves the panel as it is.
+        let writing = officialLines == nil
         let task = Task<[LyricLine], Error> {
             // Marked as listening from inside the job, and cleared by `end`, so the
             // panel's skeleton always goes away, however fast the job ends.
-            await LyricsService.shared.aiStarted(videoId)
+            if writing { await LyricsService.shared.aiStarted(videoId) }
             do {
                 let lines = try await listen(to: videoId, officialLines: officialLines)
-                await end(videoId, .success(lines), hadOfficialLines: officialLines != nil)
+                await end(videoId, .success(lines), writing: writing)
                 return lines
             } catch {
-                await end(videoId, .failure(error), hadOfficialLines: officialLines != nil)
+                await end(videoId, .failure(error), writing: writing)
                 throw error
             }
         }
@@ -171,21 +174,20 @@ actor WhisperLyricsEngine {
         return task
     }
 
-    private func end(_ videoId: String, _ result: Result<[LyricLine], Error>, hadOfficialLines: Bool) async {
+    private func end(_ videoId: String, _ result: Result<[LyricLine], Error>, writing: Bool) async {
         jobs[videoId] = nil
         order.removeAll { $0 == videoId }
         kept.remove(videoId)
         heardSoFar[videoId] = nil
-        // Lyrics left half-written must not look finished when the song is opened again.
         let written = (try? result.get())?.isEmpty == false
         // A song skipped mid-job isn't a song without lyrics: only a real failure is.
         var stopped = false
         if case .failure(let error) = result { stopped = error is CancellationError }
-        await LyricsService.shared.aiEnded(
-            videoId,
-            wroteLyrics: written,
-            hasNoLyrics: !written && !stopped && !hadOfficialLines
-        )
+        if writing {
+            await LyricsService.shared.aiEnded(videoId, wroteLyrics: written, stopped: stopped)
+        } else if !written {
+            await LyricsService.shared.aiTimingFailed(videoId)
+        }
     }
 
     private func listen(to videoId: String, officialLines: [LyricLine]?) async throws -> [LyricLine] {
