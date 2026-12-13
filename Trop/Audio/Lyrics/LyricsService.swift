@@ -15,7 +15,6 @@ final class LyricsState {
     /// Songs with confirmed lyrics. Populated by preload/fetch.
     var availableVideoIds: Set<String> = []
     var providerName: String?
-    var aiStatus: String?
     var refreshToken: Int = 0
     /// The lyrics on screen have word-level timing, so karaoke can run.
     var hasWordTiming = false
@@ -70,9 +69,16 @@ actor LyricsService {
             return cached
         }
         if let diskCached = await WhisperLyricsEngine.shared.cachedLyrics(for: videoId) {
-            cache[videoId] = diskCached
+            // Saved line-only when AI alignment failed: estimate the words now, retry the AI in the background.
+            let lines = HybridWordAligner.align(officialLines: diskCached, whisperWords: [])
+            cache[videoId] = lines
+            if !diskCached.contains(where: { $0.words != nil }), diskCached.contains(where: { $0.startTime != nil }) {
+                alignOfficialLyricsInBackground(
+                    videoId: videoId, query: nil, shown: diskCached, shownAnchorId: lines.first?.id, providerName: nil
+                )
+            }
             await updateAvailability(videoId: videoId, available: true, providerName: "Offline • Mot-à-mot")
-            return diskCached
+            return lines
         }
         if let until = notFoundUntil[videoId], until > Date() {
             await updateAvailability(videoId: videoId, available: false)
@@ -80,7 +86,7 @@ actor LyricsService {
         }
         if let flight = inFlight[videoId] {
             guard let result = try await flight.value else { throw LyricsError.notFound }
-            return result.lines
+            return HybridWordAligner.align(officialLines: result.lines, whisperWords: [])
         }
         return nil
     }
@@ -102,7 +108,8 @@ actor LyricsService {
                     return FetchResult(lines: lines, providerName: providerName, query: cleaned)
                 }
             }
-            let aiLines = try await WhisperLyricsEngine.shared.transcribe(videoId: videoId)
+            // Only the first words: the rest comes through `aiHeard`.
+            let aiLines = try await WhisperLyricsEngine.shared.firstLines(videoId: videoId)
             return FetchResult(lines: aiLines, providerName: "Whisper IA", query: nil)
         }
         inFlight[videoId] = flight
@@ -121,7 +128,13 @@ actor LyricsService {
             await updateAvailability(videoId: videoId, available: false)
             throw LyricsError.notFound
         }
-        if result.lines.contains(where: { $0.words != nil }) {
+        if result.query == nil {
+            // From the AI, which saves them itself once it has heard the whole song.
+            let lines = cache[videoId] ?? result.lines
+            cache[videoId] = lines
+            await updateAvailability(videoId: videoId, available: true, providerName: result.providerName)
+            return lines
+        } else if result.lines.contains(where: { $0.words != nil }) {
             cache[videoId] = result.lines
             await WhisperLyricsEngine.shared.saveCachedLyrics(result.lines, for: videoId)
             await updateAvailability(videoId: videoId, available: true, providerName: result.providerName)
@@ -168,15 +181,85 @@ actor LyricsService {
     /// Bundles finalized word-by-word lyrics into a downloaded song (official word-timed
     /// provider -> official lines aligned with WhisperKit -> WhisperKit fallback).
     func prepareOfflineWordTimedLyrics(for song: SongItem) async {
+        if await saveOfficialLyrics(for: song) { await finishWithAI(song.videoId) }
+    }
+
+    private static let offlineDoneKey = "lyrics.offlineDone"
+    /// Songs whose saved lyrics can't get better, so a launch doesn't go through them again.
+    private(set) var offlineDone = Set(UserDefaults.standard.stringArray(forKey: offlineDoneKey) ?? [])
+    private var waitingForAI: [String] = []
+    private var isAIRunning = false
+
+    private func markOfflineDone(_ videoId: String) {
+        guard offlineDone.insert(videoId).inserted else { return }
+        UserDefaults.standard.set(Array(offlineDone), forKey: Self.offlineDoneKey)
+    }
+
+    /// The downloaded song's lyrics: official ones are saved right away and play word by word,
+    /// then the AI listens to one song at a time for what is left.
+    func prepareDownloaded(_ song: SongItem) async {
+        guard !waitingForAI.contains(song.videoId), await saveOfficialLyrics(for: song),
+              !waitingForAI.contains(song.videoId) else { return }
+        waitingForAI.append(song.videoId)
+        guard !isAIRunning else { return }
+        isAIRunning = true
+        Task(priority: .utility) {
+            while !waitingForAI.isEmpty {
+                let videoId = waitingForAI.removeFirst()
+                while ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue {
+                    try? await Task.sleep(for: .seconds(30))
+                }
+                // Deleted while it waited.
+                guard await DownloadManager.shared.localURL(for: videoId) != nil else { continue }
+                await finishWithAI(videoId)
+            }
+            isAIRunning = false
+        }
+    }
+
+    /// The slow part: the AI times the saved official lines, or writes the lyrics when there are none.
+    private func finishWithAI(_ videoId: String) async {
+        do {
+            if let saved = await WhisperLyricsEngine.shared.cachedLyrics(for: videoId) {
+                cache[videoId] = try await WhisperLyricsEngine.shared.align(officialLines: saved, videoId: videoId, keep: true)
+            } else {
+                cache[videoId] = try await WhisperLyricsEngine.shared.transcribe(videoId: videoId, keep: true)
+            }
+            markOfflineDone(videoId)
+            await MainActor.run {
+                if NowPlaying.shared.videoId == videoId { LyricsState.shared.refreshToken += 1 }
+            }
+        } catch LyricsError.notFound {
+            markOfflineDone(videoId)
+        } catch {
+            // No AI model or no network yet: the next launch tries again.
+        }
+    }
+
+    /// The AI timed one more piece of the song: shows it, unless other lyrics were picked meanwhile.
+    func aiHeard(_ lines: [LyricLine], videoId: String, areOfficial: Bool) async {
+        guard customEntry(for: videoId) == nil else { return }
+        if areOfficial, let shown = cache[videoId], shown.map(\.text) != lines.map(\.text) { return }
+        cache[videoId] = lines
+        await MainActor.run {
+            if NowPlaying.shared.videoId == videoId { LyricsState.shared.refreshToken += 1 }
+        }
+    }
+
+    /// The AI stopped before the end: the song's next opening starts it again.
+    func aiStopped(_ videoId: String) { cache[videoId] = nil }
+
+    /// The quick part: saves the best official lyrics. False when there is nothing left for the AI.
+    private func saveOfficialLyrics(for song: SongItem) async -> Bool {
         let videoId = song.videoId
-        if let existing = await WhisperLyricsEngine.shared.cachedLyrics(for: videoId),
-           existing.contains(where: { $0.words != nil }) {
-            cache[videoId] = existing
-            return
+        if let existing = await WhisperLyricsEngine.shared.cachedLyrics(for: videoId) {
+            let needsAI = !existing.contains(where: { $0.words != nil }) && existing.contains(where: { $0.startTime != nil })
+            if !needsAI { markOfflineDone(videoId) }
+            return needsAI
         }
         let artist = song.artists.map(\.name).joined(separator: ", ")
         let rawQuery = LyricsQuery(title: song.title, artist: artist, album: song.album, duration: TimeInterval(song.duration))
-        let fetchedOfficial: ([LyricLine], String, LyricsQuery)?
+        let fetchedOfficial: ([LyricLine], String?, LyricsQuery)?
         if let res = try? await LyricsManager.shared.fetchLyricsReturningProvider(query: rawQuery), !res.0.isEmpty {
             fetchedOfficial = (res.0, res.1, rawQuery)
         } else if let cleanQ = Self.cleanedRemixQuery(from: rawQuery),
@@ -186,29 +269,17 @@ actor LyricsService {
             fetchedOfficial = nil
         }
 
-        if let (lines, provider, query) = fetchedOfficial {
-            if lines.contains(where: { $0.words != nil }) {
-                cache[videoId] = lines
-                await WhisperLyricsEngine.shared.saveCachedLyrics(lines, for: videoId)
-                return
-            }
-            if let wordTimed = await LyricsManager.shared.fetchWordTimed(query: query, excluding: provider) {
-                cache[videoId] = wordTimed.0
-                await WhisperLyricsEngine.shared.saveCachedLyrics(wordTimed.0, for: videoId)
-                return
-            }
-            if let aligned = try? await WhisperLyricsEngine.shared.align(officialLines: lines, videoId: videoId) {
-                cache[videoId] = aligned
-                return
-            }
-            cache[videoId] = lines
-            await WhisperLyricsEngine.shared.saveCachedLyrics(lines, for: videoId)
-            return
+        guard let (official, provider, query) = fetchedOfficial else { return true }
+        var lines = official
+        if !lines.contains(where: { $0.words != nil }),
+           let wordTimed = await LyricsManager.shared.fetchWordTimed(query: query, excluding: provider) {
+            lines = wordTimed.0
         }
-
-        if let aiLines = try? await WhisperLyricsEngine.shared.transcribe(videoId: videoId) {
-            cache[videoId] = aiLines
-        }
+        cache[videoId] = HybridWordAligner.align(officialLines: lines, whisperWords: [])
+        await WhisperLyricsEngine.shared.saveCachedLyrics(lines, for: videoId)
+        let needsAI = !lines.contains(where: { $0.words != nil }) && lines.contains(where: { $0.startTime != nil })
+        if !needsAI { markOfflineDone(videoId) }
+        return needsAI
     }
 
     /// Upgrades line-only official lyrics to word-by-word timing: first checks
@@ -291,6 +362,7 @@ actor LyricsService {
 
     /// Re-fetches official lyrics + re-runs hybrid word-by-word alignment.
     func refetch(videoId: String) async {
+        await WhisperLyricsEngine.shared.cancel(videoId: videoId)
         cache.removeValue(forKey: videoId)
         customs.removeValue(forKey: videoId)
         UserDefaults.standard.removeObject(forKey: Self.customKey(videoId))
