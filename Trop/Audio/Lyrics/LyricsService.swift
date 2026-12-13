@@ -90,10 +90,17 @@ actor LyricsService {
     /// back to local WhisperKit transcription when no online lyrics exist.
     private func fetchFresh(videoId: String) async throws -> [LyricLine] {
         let flight = Task<FetchResult?, Error> {
-            if let query = await resolveQuery(videoId: videoId),
-               let (lines, providerName) = try? await LyricsManager.shared.fetchLyricsReturningProvider(query: query),
-               !lines.isEmpty {
-                return FetchResult(lines: lines, providerName: providerName, query: query)
+            if let query = await resolveQuery(videoId: videoId) {
+                if let (lines, providerName) = try? await LyricsManager.shared.fetchLyricsReturningProvider(query: query),
+                   !lines.isEmpty {
+                    return FetchResult(lines: lines, providerName: providerName, query: query)
+                }
+                // Remix / YouTube upload fallback: strip "(Veridis Project)", "[Remix]", etc. and split "ARTIST - TITLE".
+                if let cleaned = Self.cleanedRemixQuery(from: query),
+                   let (lines, providerName) = try? await LyricsManager.shared.fetchLyricsReturningProvider(query: cleaned),
+                   !lines.isEmpty {
+                    return FetchResult(lines: lines, providerName: providerName, query: cleaned)
+                }
             }
             let aiLines = try await WhisperLyricsEngine.shared.transcribe(videoId: videoId)
             return FetchResult(lines: aiLines, providerName: "Whisper IA", query: nil)
@@ -114,14 +121,48 @@ actor LyricsService {
             await updateAvailability(videoId: videoId, available: false)
             throw LyricsError.notFound
         }
-        cache[videoId] = result.lines
         if result.lines.contains(where: { $0.words != nil }) {
+            cache[videoId] = result.lines
             await WhisperLyricsEngine.shared.saveCachedLyrics(result.lines, for: videoId)
+            await updateAvailability(videoId: videoId, available: true, providerName: result.providerName)
+            return result.lines
         } else {
-            alignOfficialLyricsInBackground(videoId: videoId, query: result.query, shown: result.lines, providerName: result.providerName)
+            // Instant 1ms character-weighted word-by-word so karaoke starts immediately;
+            // WhisperKit silently refines exact word timestamps in the background.
+            let instantWordTimed = HybridWordAligner.align(officialLines: result.lines, whisperWords: [])
+            cache[videoId] = instantWordTimed
+            alignOfficialLyricsInBackground(
+                videoId: videoId,
+                query: result.query,
+                shown: result.lines,
+                shownAnchorId: instantWordTimed.first?.id,
+                providerName: result.providerName
+            )
+            await updateAvailability(videoId: videoId, available: true, providerName: result.providerName)
+            return instantWordTimed
         }
-        await updateAvailability(videoId: videoId, available: true, providerName: result.providerName)
-        return result.lines
+    }
+
+    /// Cleans YouTube remix titles like "BUSHI - BATMAN (Veridis Project)" into artist="BUSHI", title="BATMAN"
+    /// so online lyrics providers match instantly in ~0.3s instead of waiting for local WhisperKit.
+    private static func cleanedRemixQuery(from query: LyricsQuery) -> LyricsQuery? {
+        var cleaned = query.title
+            .replacingOccurrences(of: #"\([^)]*\)"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\[[^\]]*\]"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"(?i)\b(remix|slowed|reverb|sped\s*up|nightcore|official|audio|video|clip|visualizer|lyrics|paroles|hq|hd|4k)\b"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-|–—")))
+        var artist = query.artist
+        if let dashRange = cleaned.range(of: " - ") {
+            let left = String(cleaned[..<dashRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let right = String(cleaned[dashRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+            if !left.isEmpty, !right.isEmpty {
+                artist = left
+                cleaned = right
+            }
+        }
+        guard !cleaned.isEmpty, (cleaned != query.title || artist != query.artist) else { return nil }
+        return LyricsQuery(title: cleaned, artist: artist, album: nil, duration: query.duration)
     }
 
     /// Bundles finalized word-by-word lyrics into a downloaded song (official word-timed
@@ -134,9 +175,18 @@ actor LyricsService {
             return
         }
         let artist = song.artists.map(\.name).joined(separator: ", ")
-        let query = LyricsQuery(title: song.title, artist: artist, album: song.album, duration: TimeInterval(song.duration))
+        let rawQuery = LyricsQuery(title: song.title, artist: artist, album: song.album, duration: TimeInterval(song.duration))
+        let fetchedOfficial: ([LyricLine], String, LyricsQuery)?
+        if let res = try? await LyricsManager.shared.fetchLyricsReturningProvider(query: rawQuery), !res.0.isEmpty {
+            fetchedOfficial = (res.0, res.1, rawQuery)
+        } else if let cleanQ = Self.cleanedRemixQuery(from: rawQuery),
+                  let res = try? await LyricsManager.shared.fetchLyricsReturningProvider(query: cleanQ), !res.0.isEmpty {
+            fetchedOfficial = (res.0, res.1, cleanQ)
+        } else {
+            fetchedOfficial = nil
+        }
 
-        if let (lines, provider) = try? await LyricsManager.shared.fetchLyricsReturningProvider(query: query), !lines.isEmpty {
+        if let (lines, provider, query) = fetchedOfficial {
             if lines.contains(where: { $0.words != nil }) {
                 cache[videoId] = lines
                 await WhisperLyricsEngine.shared.saveCachedLyrics(lines, for: videoId)
@@ -167,9 +217,10 @@ actor LyricsService {
         videoId: String,
         query: LyricsQuery?,
         shown: [LyricLine],
+        shownAnchorId: UUID?,
         providerName: String?
     ) {
-        let shownId = shown.first?.id
+        let shownId = shownAnchorId ?? shown.first?.id
         Task {
             if let query, let wordTimed = await LyricsManager.shared.fetchWordTimed(query: query, excluding: providerName),
                customs[videoId] == nil, cache[videoId]?.first?.id == shownId {

@@ -144,18 +144,8 @@ struct LyricsView: View {
     private var lyricsBody: some View {
         Group {
             if isLoading {
-                VStack(spacing: 12) {
-                    ProgressView()
-                        .tint(.white)
-                    if let status = LyricsState.shared.aiStatus {
-                        Text(status)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.75))
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 32)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                LyricsSlimLoadingBar()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if lines.isEmpty {
                 ContentUnavailableView("No Lyrics", systemImage: "text.alignleft",
                                        description: Text("Lyrics are unavailable for this song."))
@@ -676,6 +666,44 @@ private struct InstrumentalGapRing: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: isVisible)
+    }
+}
+
+// MARK: - Slim Lyrics Loading Bar
+
+private struct LyricsSlimLoadingBar: View {
+    @State private var sweep = false
+
+    var body: some View {
+        VStack(spacing: 12) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.18))
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [.white.opacity(0.35), .white, .white.opacity(0.35)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: geo.size.width * 0.42)
+                        .offset(x: sweep ? geo.size.width * 0.58 : 0)
+                }
+            }
+            .frame(width: 150, height: 4)
+            .clipShape(Capsule())
+            .onAppear {
+                withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
+                    sweep = true
+                }
+            }
+
+            Text("Chargement des lyrics")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.white.opacity(0.78))
+        }
     }
 }
 
