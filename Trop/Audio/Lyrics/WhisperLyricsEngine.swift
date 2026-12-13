@@ -9,6 +9,7 @@ import WhisperKit
 
 /// Available on-device CoreML WhisperKit models.
 enum WhisperAIModel: String, CaseIterable, Identifiable {
+    case largeV3 = "openai_whisper-large-v3_947MB"
     case largeTurbo = "openai_whisper-large-v3-v20240930_turbo_632MB"
     case small = "openai_whisper-small_216MB"
     case base = "openai_whisper-base"
@@ -19,6 +20,7 @@ enum WhisperAIModel: String, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
+        case .largeV3: return "Large v3 Complet (947 Mo • Max précision)"
         case .largeTurbo: return "Large v3 Turbo (632 Mo • Recommandé)"
         case .small: return "Small (216 Mo • Équilibré)"
         case .base: return "Base (145 Mo • Rapide)"

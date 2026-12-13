@@ -24,7 +24,7 @@ struct LyricsSettingsView: View {
             } header: {
                 Text("Synchronisation IA locale")
             } footer: {
-                Text("Large v3 Turbo offre une précision bien supérieure en français/anglais avec filtre vocal FFmpeg intégré.")
+                Text("Large v3 Complet (32 couches) offre la précision maximale en local ; Large v3 Turbo est plus rapide. Audio brut 16 kHz préservé pour l'autotune.")
             }
 
             Section {
