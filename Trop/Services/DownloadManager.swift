@@ -167,6 +167,32 @@ final class DownloadManager: ObservableObject {
         apply(rebuilt)
         isLoaded = true
         loadCovers()
+        startOneTimeOfflineLyricsBackfillIfNeeded()
+    }
+
+    private static let lyricsBackfillDoneKey = "lyrics.offlineBackfillCompleted.v1"
+    private var isBackfillingLyrics = false
+
+    /// Automatically runs once in the background for already-downloaded tracks that
+    /// predate word-timed AI lyrics, skipping any track already cached on disk.
+    private func startOneTimeOfflineLyricsBackfillIfNeeded() {
+        guard !isBackfillingLyrics,
+              !UserDefaults.standard.bool(forKey: Self.lyricsBackfillDoneKey) else { return }
+        let pendingSongs = tracks.map { SongItem(entity: $0) }
+        guard !pendingSongs.isEmpty else { return }
+        isBackfillingLyrics = true
+        Task.detached(priority: .utility) {
+            for song in pendingSongs {
+                if await WhisperLyricsEngine.shared.cachedLyrics(for: song.videoId) != nil {
+                    continue
+                }
+                await LyricsService.shared.prepareOfflineWordTimedLyrics(for: song)
+            }
+            UserDefaults.standard.set(true, forKey: Self.lyricsBackfillDoneKey)
+            await MainActor.run {
+                DownloadManager.shared.isBackfillingLyrics = false
+            }
+        }
     }
 
     /// Library rows for the orphaned files, adopted one at a time in scan order.
